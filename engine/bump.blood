@@ -1,0 +1,149 @@
+/// Car against car: two solid bodies that push each other apart and share out their speed, as two cars do in Rocket League.
+namespace engine.bump
+
+@inline
+fn v3(x: f64, y: f64, z: f64) -> engine.vec.V3 { engine.vec.v3(x, y, z) }
+/// A direction on the ground, of length one.
+@derive(Copy)
+struct Flat { x: f64, z: f64 }
+fn flat(v: engine.vec.V3) -> Flat {
+    let l = engine.math.hypot2(v.x, v.z)
+    if l == 0.0 { l = 1.0 }
+    Flat { x: v.x / l, z: v.z / l }
+}
+/// Adds up the corners of the car at (px, pz) that lie inside the car at (ox, oz).
+fn corners(px: f64, pz: f64, a: Flat, ox: f64, oz: f64, b: Flat, hx: f64, hz: f64, mut sum: Flat, mut n: f64) {
+    let two: [f64; 2] = [-1.0, 1.0]
+    for i: u64 in 0..2 {
+        for j: u64 in 0..2 {
+            let x = px + a.x * hx * two[i] - a.z * hz * two[j]
+            let z = pz + a.z * hx * two[i] + a.x * hz * two[j]
+            let lx = (x - ox) * b.x + (z - oz) * b.z
+            let lz = -(x - ox) * b.z + (z - oz) * b.x
+            if lx.abs() <= hx + 0.02 && lz.abs() <= hz + 0.02 {
+                sum = Flat { x: sum.x + x, z: sum.z + z }
+                n += 1.0
+            }
+        }
+    }
+}
+
+/// Where a number of the other car stands in the shared list.
+const Q: u64 = 0
+const P: u64 = 4
+const V: u64 = 7
+const W: u64 = 10
+const OV: u64 = 13
+const HAS_OV: u64 = 16
+const STUCK: u64 = 17
+const CD: u64 = 18
+const CT: u64 = 19
+const NX: u64 = 20
+const NZ: u64 = 21
+const DT: u64 = 22
+const BLOW: u64 = 23
+const TOUCHED: u64 = 24
+
+/// One moment of the two cars together. `l` holds this car and the other one; both are written back. The blow (for the sound and the shake) is written down too.
+@export("e_bump")
+pub fn bump(mut l: [f64]) needs { engine.host.Host } {
+    let o = engine.io.BUMP
+    let c = engine.car.car_from(l)
+    let s = engine.car.set_from(l)
+    let dt = l[o + DT]
+    l[o + BLOW] = 0.0
+    l[o + TOUCHED] = 0.0
+    l[o + CD] = (0.0f64).max(l[o + CD] - dt)
+    let q2 = engine.vec.Quat { x: l[o + Q], y: l[o + Q + 1], z: l[o + Q + 2], w: l[o + Q + 3] }
+    let up2 = v3(0.0, 1.0, 0.0).by(q2)
+    let x2 = l[o + P] + up2.x * s.com
+    let y2 = l[o + P + 1] + up2.y * s.com
+    let z2 = l[o + P + 2] + up2.z * s.com
+    let dx = c.p.x - x2
+    let dz = c.p.z - z2
+    if dx * dx + dz * dz > 4.0 || (c.p.y - y2).abs() > 0.8 { return }
+    // the two footprints as rectangles on the ground: the way out with the least overlap
+    let a1 = flat(v3(1.0, 0.0, 0.0).by(c.q))
+    let a2 = flat(v3(1.0, 0.0, 0.0).by(q2))
+    let ways: [Flat; 4] = [a1, Flat { x: -a1.z, z: a1.x }, a2, Flat { x: -a2.z, z: a2.x }]
+    let pen: f64 = 1.0e9
+    let nx: f64 = 0.0
+    let nz: f64 = 0.0
+    for i: u64 in 0..4 {
+        let a = ways[i]
+        let dd = dx * a.x + dz * a.z
+        let ra = s.hx * (a1.x * a.x + a1.z * a.z).abs() + s.hz * (-a1.z * a.x + a1.x * a.z).abs()
+        let rb = s.hx * (a2.x * a.x + a2.z * a.z).abs() + s.hz * (-a2.z * a.x + a2.x * a.z).abs()
+        let ov = ra + rb - dd.abs()
+        if ov <= 0.0 { return }
+        if ov < pen {
+            pen = ov
+            let sg: f64 = if dd < 0.0 { -1.0 } else { 1.0 }
+            nx = a.x * sg
+            nz = a.z * sg
+        }
+    }
+    // once in contact, the push keeps to the side it began on: a car goes back out the way it came, never on through the other
+    l[o + CT] = (0.0f64).max(l[o + CT] - dt)
+    if l[o + CT] > 0.0 && nx * l[o + NX] + nz * l[o + NZ] < -0.2 {
+        nx = l[o + NX]
+        nz = l[o + NZ]
+        pen = (0.7f64).min(pen + 0.35)
+    }
+    l[o + NX] = nx
+    l[o + NZ] = nz
+    l[o + CT] = 0.25
+    let mid = Flat { x: 0.0, z: 0.0 }
+    let n_in: f64 = 0.0
+    corners(c.p.x, c.p.z, a1, x2, z2, a2, s.hx, s.hz, mut mid, mut n_in)
+    corners(x2, z2, a2, c.p.x, c.p.z, a1, s.hx, s.hz, mut mid, mut n_in)
+    let cx = if n_in != 0.0 { mid.x / n_in } else { (c.p.x + x2) / 2.0 }
+    let cz = if n_in != 0.0 { mid.z / n_in } else { (c.p.z + z2) / 2.0 }
+    let n = v3(nx, 0.0, nz)
+    let r1 = v3(cx - c.p.x, 0.0, cz - c.p.z)
+    let r2 = v3(cx - x2, 0.0, cz - z2)
+    let has_ov = l[o + HAS_OV] != 0.0
+    let stuck = l[o + STUCK] != 0.0
+    let shares = has_ov && !stuck
+    let ov2 = v3(l[o + OV], l[o + OV + 1], l[o + OV + 2])
+    let v2 = v3(l[o + V], l[o + V + 1], l[o + V + 2])
+    if has_ov { v2 = v2.add(ov2) }
+    let w2 = v3(l[o + W], l[o + W + 1], l[o + W + 2])
+    let vr = c.w.cross(r1).add(c.v).sub(v2).sub(w2.cross(r2))
+    let vn = vr.dot(n)
+    let closing = (0.0f64).max(-vn)
+    let share = if shares { 0.5 } else { 1.0 }
+    let rocket = s.c_rl != 0.0
+    // the speed the two must part at, to undo the overlap; a share of the closing speed is taken away each moment
+    let bias = (5.0f64).min(24.0 * (0.0f64).max(pen - 0.012))
+    let want = bias + (if rocket { 0.1 * closing } else if closing > 3.0 { 0.12 * closing } else { 0.0 })
+    let dvn = (0.0f64).max(want - vn) * (1.0 - engine.host.Host.exp(-dt * (if stuck { 60.0 } else { 10.0 + 150.0 * pen })))
+    let dv = dvn * share
+    if dv > 0.0 {
+        c.v = c.v.madd(n, dv)
+        c.w = v3(c.w.x, c.w.y + engine.vec.clamp((r1.z * n.x - r1.x * n.z) * dv * 1.1, -2.2, 2.2), c.w.z)
+        if shares { ov2 = ov2.madd(n, -(dvn - dv)) }
+    }
+    // a little grip across the contact
+    let t = vr.madd(n, -vn)
+    t = v3(t.x, 0.0, t.z)
+    let k = (0.5f64).min(2.2 * dt) * share
+    if rocket {
+        let vl = t.len()
+        k = if vl > 1.0e-4 { k.min(0.18 * dvn / vl) } else { 0.0 }
+    }
+    c.v = c.v.madd(t, -k)
+    if shares { ov2 = ov2.madd(t, k) }
+    let hv = engine.math.hypot2(c.v.x, c.v.z)
+    if hv > 17.0 { c.v = v3(c.v.x * (17.0 / hv), c.v.y, c.v.z * (17.0 / hv)) }
+    let wl = c.w.len()
+    if wl > 9.0 { c.w = c.w.mul(9.0 / wl) }
+    let first = l[o + CD] <= 0.0
+    l[o + CD] = 0.3
+    l[o + OV] = ov2.x
+    l[o + OV + 1] = ov2.y
+    l[o + OV + 2] = ov2.z
+    l[o + TOUCHED] = 1.0
+    l[o + BLOW] = if first { closing * 0.5 } else { 0.0 }
+    c.save(mut l)
+}

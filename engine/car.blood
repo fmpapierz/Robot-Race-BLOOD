@@ -1,0 +1,446 @@
+/// The car and its settings as the engine holds them. Written by tools/io.py: do not change it here.
+namespace engine.car
+
+/// The car: its body, its wheels, its jump, its boost, and what it touched in the last tick.
+@derive(Copy)
+pub struct Car {
+    p: engine.vec.V3
+    q: engine.vec.Quat
+    v: engine.vec.V3
+    w: engine.vec.V3
+    u_l: f64
+    u_r: f64
+    gr: [bool; 4]
+    ng: f64
+    n_g: engine.vec.V3
+    gx: f64
+    gz: f64
+    sv: engine.vec.V3
+    tick: f64
+    gv: f64
+    spd: f64
+    fly_s: bool
+    flyv: engine.vec.V3
+    fh: f64
+    drift: bool
+    d_grip: f64
+    air_ctl: bool
+    rl_on: bool
+    rl_vr: engine.vec.V3
+    rl_vr_set: bool
+    rl_vr_ok: bool
+    mov_hit: f64
+    calm: bool
+    has_ceil: bool
+    ceil: f64
+    clr: f64
+    on_track: f64
+    has_touch: bool
+    touch_y: f64
+    time: f64
+    ot_t: f64
+    axe_hit: f64
+    in_ax: bool
+    s_hit: f64
+    s_low: bool
+    s_low_y: f64
+    wall: f64
+    rail: f64
+    corner: f64
+    rail_top: f64
+    belly: f64
+    jumps: f64
+    jump_cd: f64
+    jump_was: bool
+    j_hold: f64
+    air_t: f64
+    boost: f64
+    lock: bool
+    unl: bool
+    boosting: bool
+    sv_off: bool
+    st: f64
+    sk_s: f64
+    off_a: f64
+    vmx: f64
+    boost_t: f64
+    push_t: f64
+    r_jumped: bool
+    r_second: bool
+    r_hold: f64
+    r_hold_on: bool
+    r_air_t: f64
+    r_tsg: f64
+    r_lock: f64
+    r_flip: bool
+    r_flip_t: f64
+    r_fax: engine.vec.V3
+    r_flip_cd: f64
+    r_hop_cd: f64
+    r_prev: bool
+    r_was_g: bool
+    r_touch_t: f64
+    ax: engine.vec.V3
+    ay: engine.vec.V3
+    az: engine.vec.V3
+    qi: engine.vec.Quat
+    low: bool
+    hits: f64
+    thr: f64
+    tr: f64
+    tr_in: f64
+    pit: f64
+    roll: f64
+}
+
+/// Reads it from the shared list.
+pub fn car_from(l: [f64]) -> Car {
+    Car {
+        p: engine.vec.v3(l[0], l[1], l[2])
+        q: engine.vec.Quat { x: l[3], y: l[4], z: l[5], w: l[6] }
+        v: engine.vec.v3(l[7], l[8], l[9])
+        w: engine.vec.v3(l[10], l[11], l[12])
+        u_l: l[13]
+        u_r: l[14]
+        gr: [l[15] != 0.0, l[16] != 0.0, l[17] != 0.0, l[18] != 0.0]
+        ng: l[19]
+        n_g: engine.vec.v3(l[20], l[21], l[22])
+        gx: l[23]
+        gz: l[24]
+        sv: engine.vec.v3(l[25], l[26], l[27])
+        tick: l[28]
+        gv: l[29]
+        spd: l[30]
+        fly_s: l[31] != 0.0
+        flyv: engine.vec.v3(l[32], l[33], l[34])
+        fh: l[35]
+        drift: l[36] != 0.0
+        d_grip: l[37]
+        air_ctl: l[38] != 0.0
+        rl_on: l[39] != 0.0
+        rl_vr: engine.vec.v3(l[40], l[41], l[42])
+        rl_vr_set: l[43] != 0.0
+        rl_vr_ok: l[44] != 0.0
+        mov_hit: l[45]
+        calm: l[46] != 0.0
+        has_ceil: l[47] != 0.0
+        ceil: l[48]
+        clr: l[49]
+        on_track: l[50]
+        has_touch: l[51] != 0.0
+        touch_y: l[52]
+        time: l[53]
+        ot_t: l[54]
+        axe_hit: l[55]
+        in_ax: l[56] != 0.0
+        s_hit: l[57]
+        s_low: l[58] != 0.0
+        s_low_y: l[59]
+        wall: l[60]
+        rail: l[61]
+        corner: l[62]
+        rail_top: l[63]
+        belly: l[64]
+        jumps: l[65]
+        jump_cd: l[66]
+        jump_was: l[67] != 0.0
+        j_hold: l[68]
+        air_t: l[69]
+        boost: l[70]
+        lock: l[71] != 0.0
+        unl: l[72] != 0.0
+        boosting: l[73] != 0.0
+        sv_off: l[74] != 0.0
+        st: l[75]
+        sk_s: l[76]
+        off_a: l[77]
+        vmx: l[78]
+        boost_t: l[79]
+        push_t: l[80]
+        r_jumped: l[81] != 0.0
+        r_second: l[82] != 0.0
+        r_hold: l[83]
+        r_hold_on: l[84] != 0.0
+        r_air_t: l[85]
+        r_tsg: l[86]
+        r_lock: l[87]
+        r_flip: l[88] != 0.0
+        r_flip_t: l[89]
+        r_fax: engine.vec.v3(l[90], l[91], l[92])
+        r_flip_cd: l[93]
+        r_hop_cd: l[94]
+        r_prev: l[95] != 0.0
+        r_was_g: l[96] != 0.0
+        r_touch_t: l[97]
+        ax: engine.vec.v3(l[98], l[99], l[100])
+        ay: engine.vec.v3(l[101], l[102], l[103])
+        az: engine.vec.v3(l[104], l[105], l[106])
+        qi: engine.vec.Quat { x: l[107], y: l[108], z: l[109], w: l[110] }
+        low: l[111] != 0.0
+        hits: l[112]
+        thr: l[113]
+        tr: l[114]
+        tr_in: l[115]
+        pit: l[116]
+        roll: l[117]
+    }
+}
+
+/// Writes it back.
+pub fn Car.save(c: Car, mut l: [f64]) {
+    l[0] = c.p.x
+    l[1] = c.p.y
+    l[2] = c.p.z
+    l[3] = c.q.x
+    l[4] = c.q.y
+    l[5] = c.q.z
+    l[6] = c.q.w
+    l[7] = c.v.x
+    l[8] = c.v.y
+    l[9] = c.v.z
+    l[10] = c.w.x
+    l[11] = c.w.y
+    l[12] = c.w.z
+    l[13] = c.u_l
+    l[14] = c.u_r
+    l[15] = engine.vec.b2f(c.gr[0])
+    l[16] = engine.vec.b2f(c.gr[1])
+    l[17] = engine.vec.b2f(c.gr[2])
+    l[18] = engine.vec.b2f(c.gr[3])
+    l[19] = c.ng
+    l[20] = c.n_g.x
+    l[21] = c.n_g.y
+    l[22] = c.n_g.z
+    l[23] = c.gx
+    l[24] = c.gz
+    l[25] = c.sv.x
+    l[26] = c.sv.y
+    l[27] = c.sv.z
+    l[28] = c.tick
+    l[29] = c.gv
+    l[30] = c.spd
+    l[31] = engine.vec.b2f(c.fly_s)
+    l[32] = c.flyv.x
+    l[33] = c.flyv.y
+    l[34] = c.flyv.z
+    l[35] = c.fh
+    l[36] = engine.vec.b2f(c.drift)
+    l[37] = c.d_grip
+    l[38] = engine.vec.b2f(c.air_ctl)
+    l[39] = engine.vec.b2f(c.rl_on)
+    l[40] = c.rl_vr.x
+    l[41] = c.rl_vr.y
+    l[42] = c.rl_vr.z
+    l[43] = engine.vec.b2f(c.rl_vr_set)
+    l[44] = engine.vec.b2f(c.rl_vr_ok)
+    l[45] = c.mov_hit
+    l[46] = engine.vec.b2f(c.calm)
+    l[47] = engine.vec.b2f(c.has_ceil)
+    l[48] = c.ceil
+    l[49] = c.clr
+    l[50] = c.on_track
+    l[51] = engine.vec.b2f(c.has_touch)
+    l[52] = c.touch_y
+    l[53] = c.time
+    l[54] = c.ot_t
+    l[55] = c.axe_hit
+    l[56] = engine.vec.b2f(c.in_ax)
+    l[57] = c.s_hit
+    l[58] = engine.vec.b2f(c.s_low)
+    l[59] = c.s_low_y
+    l[60] = c.wall
+    l[61] = c.rail
+    l[62] = c.corner
+    l[63] = c.rail_top
+    l[64] = c.belly
+    l[65] = c.jumps
+    l[66] = c.jump_cd
+    l[67] = engine.vec.b2f(c.jump_was)
+    l[68] = c.j_hold
+    l[69] = c.air_t
+    l[70] = c.boost
+    l[71] = engine.vec.b2f(c.lock)
+    l[72] = engine.vec.b2f(c.unl)
+    l[73] = engine.vec.b2f(c.boosting)
+    l[74] = engine.vec.b2f(c.sv_off)
+    l[75] = c.st
+    l[76] = c.sk_s
+    l[77] = c.off_a
+    l[78] = c.vmx
+    l[79] = c.boost_t
+    l[80] = c.push_t
+    l[81] = engine.vec.b2f(c.r_jumped)
+    l[82] = engine.vec.b2f(c.r_second)
+    l[83] = c.r_hold
+    l[84] = engine.vec.b2f(c.r_hold_on)
+    l[85] = c.r_air_t
+    l[86] = c.r_tsg
+    l[87] = c.r_lock
+    l[88] = engine.vec.b2f(c.r_flip)
+    l[89] = c.r_flip_t
+    l[90] = c.r_fax.x
+    l[91] = c.r_fax.y
+    l[92] = c.r_fax.z
+    l[93] = c.r_flip_cd
+    l[94] = c.r_hop_cd
+    l[95] = engine.vec.b2f(c.r_prev)
+    l[96] = engine.vec.b2f(c.r_was_g)
+    l[97] = c.r_touch_t
+    l[98] = c.ax.x
+    l[99] = c.ax.y
+    l[100] = c.ax.z
+    l[101] = c.ay.x
+    l[102] = c.ay.y
+    l[103] = c.ay.z
+    l[104] = c.az.x
+    l[105] = c.az.y
+    l[106] = c.az.z
+    l[107] = c.qi.x
+    l[108] = c.qi.y
+    l[109] = c.qi.z
+    l[110] = c.qi.w
+    l[111] = engine.vec.b2f(c.low)
+    l[112] = c.hits
+    l[113] = c.thr
+    l[114] = c.tr
+    l[115] = c.tr_in
+    l[116] = c.pit
+    l[117] = c.roll
+}
+
+/// What the page has set: the driver's hands, the handling, the car's sizes, the track's.
+@derive(Copy)
+pub struct Set {
+    k_w: bool
+    k_s: bool
+    k_a: bool
+    k_d: bool
+    k_boost: bool
+    k_jump: bool
+    k_drift: bool
+    k_gf: f64
+    k_gt: f64
+    k_tt: f64
+    k_gp: f64
+    c_rl: f64
+    c_steer: f64
+    c_accel: f64
+    c_dsteer: f64
+    c_dgrip_f: f64
+    c_dgrip_r: f64
+    c_arcade: bool
+    c_vtrack: f64
+    c_voff: f64
+    c_acc: f64
+    c_damp: f64
+    c_drift: bool
+    mass: f64
+    com: f64
+    hx: f64
+    hz: f64
+    y0: f64
+    y1: f64
+    wr: f64
+    wt: f64
+    iner: engine.vec.V3
+    mu: f64
+    spring: f64
+    damper: f64
+    vmax: f64
+    vturn: f64
+    chp: f64
+    rsh: f64
+    rails_on: bool
+    cw: f64
+    rt: f64
+    deck: f64
+    flr: f64
+    tx0: f64
+    tx1: f64
+    tz0: f64
+    tz1: f64
+    solid_on: bool
+    ax_len: f64
+    rl_pace: f64
+    c35: f64
+    s35: f64
+    c65: f64
+    s65: f64
+    n_belly: f64
+    dt: f64
+    n_post: f64
+    n_fn: f64
+    n_rail: f64
+    n_bar: f64
+    n_blade: f64
+    n_all: f64
+}
+
+/// Reads it from the shared list.
+pub fn set_from(l: [f64]) -> Set {
+    Set {
+        k_w: l[118] != 0.0
+        k_s: l[119] != 0.0
+        k_a: l[120] != 0.0
+        k_d: l[121] != 0.0
+        k_boost: l[122] != 0.0
+        k_jump: l[123] != 0.0
+        k_drift: l[124] != 0.0
+        k_gf: l[125]
+        k_gt: l[126]
+        k_tt: l[127]
+        k_gp: l[128]
+        c_rl: l[129]
+        c_steer: l[130]
+        c_accel: l[131]
+        c_dsteer: l[132]
+        c_dgrip_f: l[133]
+        c_dgrip_r: l[134]
+        c_arcade: l[135] != 0.0
+        c_vtrack: l[136]
+        c_voff: l[137]
+        c_acc: l[138]
+        c_damp: l[139]
+        c_drift: l[140] != 0.0
+        mass: l[141]
+        com: l[142]
+        hx: l[143]
+        hz: l[144]
+        y0: l[145]
+        y1: l[146]
+        wr: l[147]
+        wt: l[148]
+        iner: engine.vec.v3(l[149], l[150], l[151])
+        mu: l[152]
+        spring: l[153]
+        damper: l[154]
+        vmax: l[155]
+        vturn: l[156]
+        chp: l[157]
+        rsh: l[158]
+        rails_on: l[159] != 0.0
+        cw: l[160]
+        rt: l[161]
+        deck: l[162]
+        flr: l[163]
+        tx0: l[164]
+        tx1: l[165]
+        tz0: l[166]
+        tz1: l[167]
+        solid_on: l[168] != 0.0
+        ax_len: l[169]
+        rl_pace: l[170]
+        c35: l[171]
+        s35: l[172]
+        c65: l[173]
+        s65: l[174]
+        n_belly: l[175]
+        dt: l[176]
+        n_post: l[177]
+        n_fn: l[178]
+        n_rail: l[179]
+        n_bar: l[180]
+        n_blade: l[181]
+        n_all: l[182]
+    }
+}

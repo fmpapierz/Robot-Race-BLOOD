@@ -1,0 +1,12 @@
+/// The driving engine of the Chicago Robot Race, Blood version: a freestanding WebAssembly module.
+Package {
+    name: "robotrace"
+    src: "."
+    entry: "engine.root"
+    deps: []
+    caps: []
+    ffi: Ffi {
+        symbols: ["e_*", "h_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

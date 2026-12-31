@@ -1,0 +1,397 @@
+/// What the driver's hands do: the boost tank, the motors, the drift, the jumps, and Rocket League's way of driving.
+namespace engine.hands
+
+/// Rocket League's lengths in this model's units: by the length of the car.
+const U: f64 = 1.36 / 1.18
+const V_DRIVE: f64 = 14.1 * U
+const V_MAX: f64 = 21.6 * U
+/// How hard the gas pulls at each speed.
+const PULL_V: [f64; 3] = [0.0, 14.0 * U, 14.1 * U]
+const PULL_A: [f64; 3] = [16.0 * U, 1.6 * U, 0.0]
+/// How tight the car turns at each speed.
+const TURN_V: [f64; 6] = [0.0 * U, 5.0 * U, 10.0 * U, 15.0 * U, 17.5 * U, 23.0 * U]
+const TURN_K: [f64; 6] = [0.69 * 1.18 / U, 0.398 * 1.18 / U, 0.235 * 1.18 / U, 0.1375 * 1.18 / U, 0.11 * 1.18 / U, 0.088 * 1.18 / U]
+const BRAKE: f64 = 35.0 * U
+const COAST: f64 = 5.25 * U
+const TURN_RATE: f64 = 14.0
+const GRIP: f64 = 34.0 * U
+const DRIFT_GRIP: f64 = 6.5 * U
+const DRIFT_DRAG: f64 = 1.6
+const STICKY: f64 = 3.25 * U
+const JUMP: f64 = 2.91667 * U
+const JUMP_HOLD: f64 = 14.58333 * U
+const HOLD: f64 = 0.2
+const WINDOW: f64 = 1.25
+const DEAD: f64 = 0.25
+const FLIP_V: f64 = 5.0 * U
+const SPIN: f64 = 0.6
+const HOP: f64 = 3.4 * U
+const COYOTE: f64 = 0.1
+const BOOST: f64 = 9.91667 * U
+const DRAIN: f64 = 33.3
+const TAU: f64 = 6.283185307179586
+const HEAVY: f64 = 65.4
+/// The jump of the plain way of driving: Rocket League's too, by the length of the car.
+const KICK: f64 = 292.0 / 118.0 * 1.36
+const KICK_HOLD: f64 = 1458.33 / 118.0 * 1.36
+
+@inline
+fn v3(x: f64, y: f64, z: f64) -> engine.vec.V3 { engine.vec.v3(x, y, z) }
+/// The value of a curve given by its corners.
+fn curve(xs: [f64], ys: [f64], x: f64) -> f64 {
+    if x <= xs[0] { return ys[0] }
+    for i: u64 in 0..xs.len - 1 {
+        if x <= xs[i + 1] { return ys[i] + (ys[i + 1] - ys[i]) * (x - xs[i]) / (xs[i + 1] - xs[i]) }
+    }
+    ys[ys.len - 1]
+}
+/// A number, or 1 when it is nought.
+@inline
+fn or1(x: f64) -> f64 { if x == 0.0 { 1.0 } else { x } }
+
+/// The driver's hands for one tick: the tank, the steering, the wheels' speeds, the jump.
+pub fn hold(mut w: engine.body.World, dt: f64) needs { engine.host.Host } {
+    let s = w.s
+    let clamp1 = 1.0
+    let f = engine.vec.clamp(engine.vec.b2f(s.k_w) - engine.vec.b2f(s.k_s) + s.k_gf, -1.0, clamp1)
+    let tr0 = engine.vec.clamp(engine.vec.b2f(s.k_a) - engine.vec.b2f(s.k_d) + s.k_gt + s.k_tt, -1.0, 1.0) * s.c_steer
+    let pit = engine.vec.clamp(engine.vec.b2f(s.k_w) - engine.vec.b2f(s.k_s) + s.k_gp, -1.0, 1.0)
+    // the steering eases in and out: a key is not a jolt
+    if s.c_arcade {
+        let ease = (if tr0 * w.c.st < 0.0 || tr0 == 0.0 { 11.0 } else { 7.5 }) * dt
+        w.c.st = w.c.st + engine.vec.clamp(tr0 - w.c.st, -ease, ease)
+    } else { w.c.st = tr0 }
+    let tr = w.c.st
+    let roll = if s.c_arcade && w.c.ng == 0.0 && s.k_s && !s.k_w && tr0 != 0.0 { tr0 / (0.01f64).max(s.c_steer) } else { 0.0 }
+    if roll != 0.0 { pit = 0.0 }
+    // the boost tank: it refills when the button is let go
+    if w.c.boost <= 0.0 { w.c.lock = true }
+    if w.c.lock && (!s.k_boost || w.c.boost > 15.0) { w.c.lock = w.c.boost <= 15.0 && s.k_boost }
+    if w.c.unl {
+        w.c.boost = 100.0
+        w.c.lock = false
+    }
+    w.c.boosting = s.k_boost && !w.c.lock && w.c.boost > 0.0
+    w.c.boost = engine.vec.clamp(w.c.boost + (if w.c.boosting { if s.c_rl != 0.0 { -DRAIN } else { -38.0 } } else { 15.0 }) * dt, 0.0, 100.0)
+    // how fast what it stands on is moving: the wheels' speeds are relative to that
+    let sum = engine.vec.ZERO
+    let n: f64 = 0.0
+    if w.c.ng != 0.0 {
+        for i: u64 in 0..4 {
+            let g = w.wheel[i * engine.body.PER_WHEEL]
+            if w.c.gr[i] && g.ok {
+                sum = sum.add(g.vel)
+                n += 1.0
+            }
+        }
+    }
+    if n != 0.0 { sum = sum.mul(1.0 / n) }
+    w.c.sv = if w.c.sv_off { engine.vec.ZERO } else { sum }
+    engine.body.set_axes(mut w.c)
+    let ax = w.c.ax
+    let ay = w.c.ay
+    let vf = w.c.v.dot(ax) - w.c.sv.dot(ax)
+    let sk0 = or1(w.c.spd)
+    // the speed along the nose measured in the surface the car stands on: falling nose first is not going forward
+    let nn = if w.c.ng != 0.0 { w.c.n_g } else { engine.vec.UP }
+    let along = ax.madd(nn, -ax.dot(nn))
+    let al = along.len()
+    let vfw = if al < 0.25 { 0.0 } else { (w.c.v.dot(along) - w.c.sv.dot(along)) / al }
+    let vfr = vf.min(vfw)
+    // the top speed: a little more off the track, and it changes smoothly
+    w.c.off_a = if w.c.ng > 0.0 && w.c.on_track == 0.0 { w.c.off_a + dt } else if w.c.ng > 0.0 { 0.0 } else { w.c.off_a }
+    let off = s.c_arcade && w.c.off_a > 0.4
+    w.c.sk_s = w.c.sk_s + ((if s.c_arcade { if off { s.c_voff } else { s.c_vtrack } } else { 1.0 }) - w.c.sk_s) * (1.0f64).min(dt * 1.6)
+    let sk = sk0 * (if s.c_arcade { w.c.sk_s } else { 1.0 })
+    w.c.vmx = s.vmax * sk
+    if w.c.boosting { w.c.boost_t = w.c.time }
+    // drift: gas and brake together, or the drift button
+    let was_drift = w.c.drift
+    w.c.drift = s.c_drift && w.c.ng >= 2.0 && vf > 1.2 && (s.k_drift || (s.k_w && s.k_s))
+    let fd = if w.c.drift { 1.0 } else { f }
+    let trd = if w.c.drift { tr * s.c_dsteer } else { tr }
+    if s.c_arcade && w.c.drift && !was_drift && tr.abs() > 0.2 { w.c.w = w.c.w.madd(ay, engine.vec.sign(tr) * 1.6) }
+    w.c.d_grip = if w.c.drift { 0.0 } else { (1.0f64).min(w.c.d_grip + dt / 0.35) }
+    let tl = fd * s.vmax * sk - trd * s.vturn
+    let tg = fd * s.vmax * sk + trd * s.vturn
+    if w.c.boosting && vf > 0.0 {
+        let cap = 10.5 * sk0
+        let fr = if vfr > cap { vfr - (vfr - cap) * (1.0f64).min(8.0 * dt) } else { vfr }
+        tl = tl.max(fr - trd * 1.2)
+        tg = tg.max(fr + trd * 1.2)
+    }
+    // faster than the motors drive, and not braking: the wheels roll at road speed
+    let coast = !w.c.boosting && vf > s.vmax * sk * (0.0f64).max(fd) + 0.05 && !(s.k_s && !s.k_w && !w.c.drift) && fd >= 0.0 && (!s.c_arcade || w.c.time - w.c.boost_t < 2.5)
+    if coast {
+        let cv = if s.c_arcade { vfr - (vfr - s.vmax * sk) * (1.0f64).min(1.6 * dt) } else { vf * (1.0 - 1.1 * dt) }
+        tl = tl.max(cv - trd * 1.6)
+        tg = tg.max(cv + trd * 1.6)
+    }
+    // pushed by another car with no gas or brake on: the wheels turn with the road
+    if w.c.push_t > 0.0 {
+        w.c.push_t -= dt
+        if f == 0.0 && !w.c.boosting && w.c.ng != 0.0 {
+            tl = vf - tr * s.vturn * 0.4
+            tg = vf + tr * s.vturn * 0.4
+            w.c.u_l = tl
+            w.c.u_r = tg
+        }
+    }
+    let um = (w.c.u_l + w.c.u_r) / 2.0
+    let up = if s.c_arcade { s.c_acc * (1.0 - 0.62 * engine.vec.clamp(um.abs() / (0.5f64).max(s.vmax * sk), 0.0, 1.0)) + 2.5 } else { 16.0 * or1(s.c_accel) }
+    let dn = if s.c_arcade { 34.0 } else { up }
+    w.c.u_l = spun(w.c.u_l, tl, up, dn, dt)
+    w.c.u_r = spun(w.c.u_r, tg, up, dn, dt)
+    if (w.c.boosting && vf > 0.0) || coast {
+        w.c.u_l = w.c.u_l.max(tl)
+        w.c.u_r = w.c.u_r.max(tg)
+    }
+    let rocket = s.c_rl > 0.0 && !w.c.fly_s
+    if rocket {
+        let st = tr0 / (0.01f64).max(s.c_steer) * (1.0f64).min(s.c_steer / 0.85)
+        drive(mut w, dt, if w.c.drift { 1.0 } else { f }, st, pit, w.c.ng == 0.0 && (s.k_drift || (s.k_s && !s.k_w)), (if s.c_rl == 2.0 { 1.0 } else { s.rl_pace }) * sk0)
+    } else { plain_jump(mut w, dt) }
+    w.c.tr = tr
+    w.c.tr_in = tr0
+    w.c.thr = f
+    w.c.pit = pit
+    w.c.roll = roll
+}
+/// A wheel's speed on its way to the speed its motor wants.
+@inline
+fn spun(u: f64, t: f64, up: f64, dn: f64, dt: f64) -> f64 {
+    let k = (if t.abs() < u.abs() || t * u < 0.0 { dn } else { up }) * dt
+    u + engine.vec.clamp(t - u, -k, k)
+}
+
+/// The jump of the plain way of driving: a kick, more while the button is held, and one more in the air.
+fn plain_jump(mut w: engine.body.World, dt: f64) {
+    w.c.jump_cd -= dt
+    w.c.air_t = if w.c.ng != 0.0 { 0.0 } else { w.c.air_t + dt }
+    if w.c.ng >= 2.0 && w.c.jump_cd <= 0.0 {
+        w.c.jumps = 0.0
+        w.c.air_ctl = false
+    }
+    let ay = w.c.ay
+    let jk = w.s.k_jump
+    if jk && !w.c.jump_was {
+        if w.c.jump_cd <= 0.0 && w.c.ng >= 2.0 && ay.y > 0.5 {
+            w.c.v = w.c.v.madd(w.c.n_g, KICK)
+            w.c.jump_cd = 0.25
+            w.c.jumps = 1.0
+            w.c.j_hold = 0.2
+        } else if w.c.ng == 0.0 && w.c.jumps < 2.0 && w.c.air_t < 1.5 && w.c.jump_cd <= 0.1 {
+            if w.s.c_arcade && ay.y < 0.35 {
+                // upside down the second kick still goes up, only weaker the further over the car is
+                let k = 0.4 + 0.6 * engine.vec.clamp(ay.y / 0.35, 0.0, 1.0)
+                if w.c.v.y < 0.0 { w.c.v = v3(w.c.v.x, w.c.v.y * 0.35, w.c.v.z) }
+                w.c.v = v3(w.c.v.x, w.c.v.y + KICK * k, w.c.v.z)
+            } else { w.c.v = w.c.v.madd(ay, KICK - (0.0f64).min(w.c.v.dot(ay))) }
+            w.c.jumps = 2.0
+            w.c.j_hold = 0.0
+        }
+    }
+    if jk && w.c.j_hold > 0.0 && w.c.jumps == 1.0 {
+        w.c.v = w.c.v.madd(ay, KICK_HOLD * dt.min(w.c.j_hold))
+        w.c.j_hold -= dt
+    } else if !jk { w.c.j_hold = 0.0 }
+    w.c.jump_was = jk
+}
+
+/// How fast what the car stands on is turning (a turntable, a wheel's platform), and whether it is a platform at all.
+fn under_turns(w: engine.body.World) -> (f64, bool) {
+    let plat = false
+    let at: [engine.vec.V3; 4] = [engine.vec.ZERO; 4]
+    let sp: [engine.vec.V3; 4] = [engine.vec.ZERO; 4]
+    let m: u64 = 0
+    let sx: f64 = 0.0
+    let sz: f64 = 0.0
+    for i: u64 in 0..4 {
+        let g = w.wheel[i * engine.body.PER_WHEEL]
+        if !w.c.gr[i] || !g.ok { continue }
+        if w.surf[g.slot].carries { plat = true }
+        at[m] = w.shape.wheel[i].by(w.c.q)
+        sp[m] = g.vel
+        sx += g.vel.x
+        sz += g.vel.z
+        m += 1
+    }
+    if m < 2 { return (0.0, plat) }
+    let k = m.to_f64()
+    sx /= k
+    sz /= k
+    let cx: f64 = 0.0
+    let cz: f64 = 0.0
+    for i: u64 in 0..m {
+        cx += at[i].x
+        cz += at[i].z
+    }
+    cx /= k
+    cz /= k
+    let num: f64 = 0.0
+    let den: f64 = 0.0
+    for i: u64 in 0..m {
+        let rx = at[i].x - cx
+        let rz = at[i].z - cz
+        num += rz * (sp[i].x - sx) - rx * (sp[i].z - sz)
+        den += rx * rx + rz * rz
+    }
+    (if den > 0.05 { engine.vec.clamp(num / den, -6.0, 6.0) } else { 0.0 }, plat)
+}
+
+/// Rocket League's way of driving. `thr`: gas, `steer0`: 1 is left, `pit`: nose down, `rolls`: left and right roll the car in the air, `k`: this track's pace.
+fn drive(mut w: engine.body.World, dt: f64, thr: f64, steer0: f64, pit: f64, rolls: bool, k: f64) needs { engine.host.Host } {
+    engine.body.set_axes(mut w.c)
+    let c = w.c
+    c.r_lock = (0.0f64).max(c.r_lock - dt)
+    c.r_flip_cd = (0.0f64).max(c.r_flip_cd - dt)
+    c.r_hop_cd = (0.0f64).max(c.r_hop_cd - dt)
+    let steer = engine.vec.clamp(steer0, -1.0, 1.0)
+    let grounded = c.ng >= 2.0 && c.r_lock <= 0.0
+    let n = c.n_g
+    let v = c.v.sub(c.sv)
+    if grounded {
+        c.r_tsg = 0.0
+        c.r_air_t = 0.0
+        if !c.r_flip {
+            c.r_jumped = false
+            c.r_second = false
+            c.jumps = 0.0
+        }
+    } else {
+        c.r_tsg += dt
+        c.r_air_t += dt
+    }
+    c.air_t = if c.ng != 0.0 { 0.0 } else { c.air_t + dt }
+    c.jump_cd -= dt
+    c.air_ctl = false
+    let ax = c.ax
+    let ay = c.ay
+    if grounded && !c.r_flip {
+        let (ws, plat) = under_turns(w)
+        let rf = ax.madd(n, -ax.dot(n))
+        if rf.len2() > 1.0e-6 {
+            rf = rf.unit()
+            let rr = rf.cross(n).unit()
+            let fs = v.dot(rf)
+            let af = fs.abs()
+            let acc: f64 = 0.0
+            if thr.abs() > 0.02 {
+                if fs * thr < -0.01 && af > 0.2 * U * k { acc = BRAKE * k * engine.vec.sign(thr) } else if !(thr < 0.0 && fs < -V_DRIVE * k * 0.5) { acc = curve(PULL_V, PULL_A, af / k) * k * thr }
+            } else if af > 0.05 * U * k { acc = -engine.vec.sign(fs) * ((if plat { BRAKE } else { COAST }) * k).min(af / dt) }
+            if acc != 0.0 { v = v.madd(rf, acc * dt) }
+            // against a rail or a wall the knock may turn the car, and the tyres let it slide along
+            c.r_touch_t = if c.rail > 0.0 || c.wall > 0.0 { 0.15 } else { (0.0f64).max(c.r_touch_t - dt) }
+            let tch = c.r_touch_t > 0.0
+            let kap = curve(TURN_V, TURN_K, (v.len() / k).min(V_MAX)) / k
+            let target = kap * fs * steer + ws + (if tch { steer * 2.2 * (1.0 - engine.vec.clamp(af / (2.0 * U * k), 0.0, 1.0)) } else { 0.0 })
+            let cur = c.w.dot(n)
+            let ny = cur + (target - cur) * (1.0 - engine.host.Host.exp(-(if tch { 2.5 } else { TURN_RATE }) * dt))
+            c.w = c.w.madd(n, ny - cur)
+            let lat = v.dot(rr)
+            let mx = (if c.drift || tch { DRIFT_GRIP } else { GRIP }) * k * dt
+            v = v.madd(rr, engine.vec.clamp(-lat, -mx, mx))
+            if c.drift { v = v.madd(rf, -fs * DRIFT_DRAG * dt * 0.15) }
+            v = v.madd(n, -STICKY * k * dt)
+            // along a slope gravity pulls as in Rocket League: the small steps apply the real one, the difference is taken back here
+            v = v.madd(v3(0.0, -1.0, 0.0).madd(n, n.y), (engine.body.LIGHT * k - HEAVY) * dt)
+            c.u_l = fs - ny * 0.485
+            c.u_r = fs + ny * 0.485
+        }
+    } else if !grounded && !c.r_flip {
+        let roll_in = if rolls { -steer } else { 0.0 }
+        let yaw_l = if rolls { 0.0 } else { steer }
+        let pin = if rolls { 0.0 } else { engine.vec.clamp(pit, -1.0, 1.0) }
+        let a = c.w.by(c.qi)
+        let wp = -a.z
+        let wy = a.y
+        let wr = a.x
+        wp += (12.146 * pin - 2.79819 * wp * (1.0 - pin.abs())) * dt
+        wy += (8.9196 * yaw_l - 1.88649 * wy * (1.0 - yaw_l.abs())) * dt
+        wr += (36.0796 * roll_in - 4.47166 * wr) * dt
+        let mg = engine.math.hypot3(wp, wy, wr)
+        let m = if mg > 5.5 { 5.5 / mg } else { 1.0 }
+        c.w = v3(wr * m, wy * m, -wp * m).by(c.q)
+        c.air_ctl = pin != 0.0 || yaw_l != 0.0 || roll_in != 0.0
+    }
+    // the jump, the second jump, the dodge
+    let jk = w.s.k_jump
+    let pressed = jk && !c.r_prev
+    let can = grounded || (c.r_tsg < COYOTE && !c.r_jumped)
+    if pressed && !c.r_flip && ay.y < 0.4 && c.r_hop_cd <= 0.0 && (c.ng > 0.0 || c.clr < 1.8 * U || c.corner > 0.0) {
+        v = v3(v.x, v.y + HOP, v.z)
+        c.r_hop_cd = 0.3
+        c.r_lock = 0.14
+        c.jumps = (1.0f64).max(c.jumps)
+    } else if pressed && can && !c.r_flip && c.r_flip_cd <= 0.0 {
+        v = v.madd(if grounded { n } else { ay }, JUMP)
+        c.r_jumped = true
+        c.r_second = true
+        c.r_hold = 0.0
+        c.r_hold_on = true
+        c.r_air_t = 0.0
+        c.r_lock = 0.13
+        grounded = false
+        c.jumps = 1.0
+        c.jump_cd = 0.25
+    } else {
+        if c.r_hold_on {
+            if jk && c.r_hold < HOLD {
+                c.r_hold += dt
+                v = v.madd(ay, JUMP_HOLD * dt)
+            } else { c.r_hold_on = false }
+        }
+        if pressed && !grounded && c.r_second && !c.r_flip && c.r_air_t < WINDOW {
+            c.r_second = false
+            c.jumps = 2.0
+            let dx = if rolls { 0.0 } else { -steer }
+            let dz = engine.vec.clamp(pit, -1.0, 1.0)
+            let mag = engine.math.hypot2(dx, dz)
+            if mag > DEAD {
+                c.r_flip = true
+                c.r_flip_t = 0.0
+                let rf = v3(ax.x, 0.0, ax.z)
+                if rf.len2() < 1.0e-5 { rf = v3(ay.x, 0.0, ay.z) }
+                rf = rf.unit()
+                let rr = v3(-rf.z, 0.0, rf.x)
+                let rd = engine.vec.ZERO.madd(rf, dz / mag).madd(rr, dx / mag).unit()
+                v = v.madd(rd, FLIP_V * k + (if dz / mag > 0.3 { (0.0f64).max(v.dot(ax)) * 0.06 } else { 0.0 }))
+                if v.y < 0.0 { v = v3(v.x, v.y * 0.75, v.z) }
+                c.r_fax = v3(dx / mag, 0.0, -dz / mag).unit()
+            } else { v = v.madd(ay, JUMP) }
+        }
+    }
+    c.r_prev = jk
+    c.jump_was = jk
+    if c.r_flip {
+        c.r_flip_t += dt
+        if c.r_flip_t < SPIN && !(c.ng >= 2.0 && c.r_lock <= 0.0 && c.r_flip_t > 0.08) { c.w = c.r_fax.mul(TAU / SPIN).by(c.q) } else {
+            c.w = engine.vec.ZERO
+            c.r_flip = false
+            c.r_flip_cd = 0.12
+        }
+    }
+    if c.boosting { v = v.madd(ax, BOOST * k * dt) }
+    let hs = engine.math.hypot3(v.x, v.z, (0.0f64).max(v.y))
+    let mxv = V_MAX * k
+    if hs > mxv {
+        let m = mxv / hs
+        v = v3(v.x * m, if v.y > 0.0 { v.y * m } else { v.y }, v.z * m)
+    }
+    c.v = v.add(c.sv)
+    c.r_was_g = grounded
+    if grounded || !c.rl_vr_set {
+        c.rl_vr = v
+        c.rl_vr_set = true
+    }
+    c.rl_vr_ok = grounded || c.r_air_t < 0.25 || c.tick - c.mov_hit < 20.0
+    w.c = c
+}
+
+/// Which gravity: full weight on its wheels and just above them; Rocket League's light one after a jump, or well clear of everything under it.
+pub fn weigh(mut c: engine.car.Car) {
+    let k = if c.jumps != 0.0 { 1.0 } else {
+        engine.vec.smooth(engine.vec.clamp((c.air_t - 0.05) / 0.16, 0.0, 1.0)) * engine.vec.smooth(engine.vec.clamp((c.clr - 0.3) / 0.35, 0.0, 1.0))
+    }
+    c.gv = if c.ng != 0.0 { HEAVY } else { HEAVY + (engine.body.LIGHT - HEAVY) * k }
+}

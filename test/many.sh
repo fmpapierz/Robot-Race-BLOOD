@@ -1,0 +1,3 @@
+#!/bin/bash
+# many.sh ticks mode seeds...
+cd "$(dirname "$0")/.."; T=$1; M=$2; shift 2; for s in "$@"; do echo "== seed $s $M"; timeout 1500 python3 test/same.py $T $s $M 2>&1 | grep -v "agent-proxy\|404\|shiftr\|mqtt\|allowed\|Allowed\|README"; done

@@ -1,0 +1,148 @@
+/// The still things of the town, the room and the mechanisms: which triangle of them is nearest to each of the car's twelve balls.
+/// Every hierarchy of boxes was built by the page and lies in the engine's own memory; this walks it.
+namespace engine.trees
+
+/// How far a ball reaches when it asks, and how big it is.
+pub const BALL: f64 = 0.2
+const DEEP: u64 = 64
+
+/// One hierarchy: its corners, its triangles (three corner numbers each), its boxes (eight numbers each, as plain numbers and as counts),
+/// the first triangle of every thing in it, and which of those things have begun to move and count no more.
+@derive(Copy)
+pub struct Tree { points: [f32], tri: [u32], box: [f32], node: [u32], ends: [u32], dead: [u8], any_dead: bool }
+
+/// The nearest point found so far for one ball, and the way its triangle faces.
+@derive(Copy)
+pub struct Near { on: bool, p: engine.vec.V3, d: f64, face: engine.vec.V3, n: engine.vec.V3, low: bool }
+pub const FAR: Near = Near { on: false, p: engine.vec.ZERO, d: 1.0e9, face: engine.vec.ZERO, n: engine.vec.UP, low: false }
+
+@inline
+fn corner(t: Tree, i: u32) -> engine.vec.V3 {
+    let a = i.to_u64() * 3
+    engine.vec.v3(t.points[a].to_f64(), t.points[a + 1].to_f64(), t.points[a + 2].to_f64())
+}
+
+/// The point of triangle `a b c` nearest to `p` (Christer Ericson's way: which corner, edge or face it lies in front of).
+pub fn on_triangle(p: engine.vec.V3, a: engine.vec.V3, b: engine.vec.V3, c: engine.vec.V3) -> engine.vec.V3 {
+    let ab = b.sub(a)
+    let ac = c.sub(a)
+    let ap = p.sub(a)
+    let d1 = ab.dot(ap)
+    let d2 = ac.dot(ap)
+    if d1 <= 0.0 && d2 <= 0.0 { return a }
+    let bp = p.sub(b)
+    let d3 = ab.dot(bp)
+    let d4 = ac.dot(bp)
+    if d3 >= 0.0 && d4 <= d3 { return b }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return a.madd(ab, d1 / (d1 - d3)) }
+    let cp = p.sub(c)
+    let d5 = ab.dot(cp)
+    let d6 = ac.dot(cp)
+    if d6 >= 0.0 && d5 <= d6 { return c }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return a.madd(ac, d2 / (d2 - d6)) }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { return b.madd(c.sub(b), (d4 - d3) / ((d4 - d3) + (d5 - d6))) }
+    let k = 1.0 / (va + vb + vc)
+    a.madd(ab, vb * k).madd(ac, vc * k)
+}
+
+/// The square of how far `p` is from box number `at`.
+@inline
+fn to_box(t: Tree, at: u64, p: engine.vec.V3) -> f64 {
+    let x = t.box[at].to_f64().max(t.box[at + 3].to_f64().min(p.x)) - p.x
+    let y = t.box[at + 1].to_f64().max(t.box[at + 4].to_f64().min(p.y)) - p.y
+    let z = t.box[at + 2].to_f64().max(t.box[at + 5].to_f64().min(p.z)) - p.z
+    x * x + y * y + z * z
+}
+/// Whether triangle `i` belongs to a thing that has begun to move.
+fn gone(t: Tree, i: u64) -> bool {
+    let f = t.tri[i * 3] / 3
+    let lo: u64 = 0
+    let hi = t.ends.len - 1
+    while lo < hi {
+        let m = (lo + hi + 1) / 2
+        if t.ends[m] <= f { lo = m } else { hi = m - 1 }
+    }
+    t.dead[lo] != 0
+}
+
+/// Looks for the triangle of `t` nearest to `p` within `reach`, and keeps it in `best` when it is nearer than what is there.
+pub fn near(t: Tree, p: engine.vec.V3, reach: f64, mut best: Near) {
+    // while nothing has been switched off, the first triangle looked at counts however far it is; otherwise only one within reach does
+    let limit = if t.any_dead { reach } else { reach * reach }
+    let least = if t.any_dead { reach } else { std.f64.INFINITY }
+    let face: u64 = 0
+    let found = false
+    let at = engine.vec.ZERO
+    let todo: [u64; 64] = [0; 64]
+    let score: [f64; 64] = [0.0; 64]
+    let top: u64 = 1
+    while top > 0 {
+        top -= 1
+        let n = todo[top]
+        let s = score[top]
+        // the first box of all is not measured: it is always looked into
+        if n != 0 && (s >= least || s >= limit) { continue }
+        let leaf = t.node[n + 7] >> 16 == 65535
+        if leaf {
+            let from = t.node[n + 6].to_u64()
+            let count = (t.node[n + 7] & 65535).to_u64()
+            for i: u64 in from..from + count {
+                if t.any_dead && gone(t, i) { continue }
+                let q = on_triangle(p, corner(t, t.tri[i * 3]), corner(t, t.tri[i * 3 + 1]), corner(t, t.tri[i * 3 + 2]))
+                let d = if t.any_dead { q.sub(p).len() } else { p.sub(q).len2() }
+                if d < least {
+                    least = d
+                    face = i
+                    at = q
+                    found = true
+                }
+            }
+            continue
+        }
+        let a = n + 8
+        let b = t.node[n + 6].to_u64()
+        let da = to_box(t, a, p)
+        let db = to_box(t, b, p)
+        if t.any_dead {
+            da = da.sqrt()
+            db = db.sqrt()
+        }
+        // the nearer box first: it is put on the pile last
+        if top + 2 > DEEP { return }
+        if db < da {
+            todo[top] = a
+            score[top] = da
+            todo[top + 1] = b
+            score[top + 1] = db
+        } else {
+            todo[top] = b
+            score[top] = db
+            todo[top + 1] = a
+            score[top + 1] = da
+        }
+        top += 2
+    }
+    if !found { return }
+    let d = if t.any_dead { least } else { least.sqrt() }
+    if d < best.d {
+        let a = corner(t, t.tri[face * 3])
+        let b = corner(t, t.tri[face * 3 + 1])
+        let c = corner(t, t.tri[face * 3 + 2])
+        let m = c.sub(b).cross(a.sub(b))
+        let l2 = m.len2()
+        best = Near { on: true, p: at, d, face: if l2 > 0.0 { m.mul(1.0 / l2.sqrt()) } else { engine.vec.ZERO }, n: engine.vec.UP, low: false }
+    }
+}
+
+test "the nearest point of a triangle" {
+    let a = engine.vec.v3(0.0, 0.0, 0.0)
+    let b = engine.vec.v3(2.0, 0.0, 0.0)
+    let c = engine.vec.v3(0.0, 0.0, 2.0)
+    let q = on_triangle(engine.vec.v3(0.5, 3.0, 0.5), a, b, c)
+    assert (q.x - 0.5).abs() < 1.0e-12 && q.y.abs() < 1.0e-12 && (q.z - 0.5).abs() < 1.0e-12
+    assert on_triangle(engine.vec.v3(-1.0, 0.0, -1.0), a, b, c).len2() == 0.0
+    assert on_triangle(engine.vec.v3(5.0, 1.0, 0.0), a, b, c).x == 2.0
+}

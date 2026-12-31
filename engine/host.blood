@@ -1,0 +1,22 @@
+/// What the page lends to the engine. The sines and roots are the browser's own, so that this engine and the page always agree to the last digit.
+namespace engine.host
+
+extern service Host {
+    fn sin(x: f64) -> f64 = "h_sin"
+    fn cos(x: f64) -> f64 = "h_cos"
+    fn exp(x: f64) -> f64 = "h_exp"
+    fn atan2(y: f64, x: f64) -> f64 = "h_atan2"
+    fn hypot2(x: f64, y: f64) -> f64 = "h_hypot2"
+    fn hypot3(x: f64, y: f64, z: f64) -> f64 = "h_hypot3"
+    /// Whether a point in a surface's own frame lies on it, for the few shapes that are neither a rectangle nor a disc.
+    fn inside(surface: f64, x: f64, z: f64) -> f64 = "h_inside"
+    /// The height of a sloping surface at a point of its own frame.
+    fn slope(surface: f64, x: f64, z: f64) -> f64 = "h_slope"
+    /// The height a road's own bumps add, `s` along it and `la` across.
+    fn bump(surface: f64, s: f64, la: f64) -> f64 = "h_bump"
+    /// Whether barrier `b` stands at a point of its own frame, and which way it pushes: `k` 0 and 1 the direction, 2 how deep (below zero: not at all).
+    fn blocks(b: f64, x: f64, z: f64) -> f64 = "h_blocks"
+    fn pushes(b: f64, x: f64, z: f64, k: f64) -> f64 = "h_pushes"
+    /// Asks the page for the still things of the town within reach of the car; it writes them into the state. Returns whether there are any to ask for.
+    fn scenery() -> f64 = "h_scenery"
+}

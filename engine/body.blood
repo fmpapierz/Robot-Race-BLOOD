@@ -1,0 +1,873 @@
+/// The car as a rigid body on four sprung wheels: its tyres, the guard rails, its shell, the posts, the walls, the town, the swinging axes.
+namespace engine.body
+
+/// The wheels of the car, the points of its shell, its corners, the points it feels barriers with, and the balls the axes are made of.
+pub struct Shape { wheel: Vec<engine.vec.V3>, shell: Vec<engine.vec.V3>, corner: Vec<engine.vec.V3>, feel: Vec<engine.vec.V3>, axe: Vec<engine.vec.V3>, axe_r: Vec<f64>, axe_head: u64 }
+/// A short straight piece of guard rail from (x, y, z) to (u, v, w); `first` and `last` tell its free ends; a moving one knows where it was a tick ago.
+@derive(Copy)
+pub struct Rail { x: f64, y: f64, z: f64, u: f64, v: f64, w: f64, first: bool, last: bool, moves: bool, known: bool, a: engine.vec.V3, b: engine.vec.V3 }
+/// Something upright to run into.
+@derive(Copy)
+pub struct Post { x: f64, z: f64, hx: f64, hz: f64, c: f64, s: f64, y0: f64, y1: f64, round: bool }
+/// A barrier the page knows the shape of.
+pub struct Bar { inv: Vec<f64>, yaw: f64, own_push: bool }
+/// One swinging axe in this tick: which half of it is near, and where its balls are and how fast they go.
+pub struct Axe { near: [bool; 2], at: Vec<engine.vec.V3>, v: Vec<engine.vec.V3> }
+
+/// Everything the engine holds.
+pub struct World {
+    c: engine.car.Car
+    s: engine.car.Set
+    shape: Shape
+    surf: Vec<engine.ground.Surface>
+    order: Vec<u64>
+    /// the fixed guard rails, and for each square of the ground which of them are there
+    rails: Vec<Rail>
+    cells: Vec<u32>
+    cell_i0: i64
+    cell_j0: i64
+    cell_ni: i64
+    cell_nj: i64
+    lists: Vec<u32>
+    /// the rails that ride on something
+    riding: Vec<Rail>
+    post: Vec<Post>
+    bar: Vec<Bar>
+    axe: Vec<Axe>
+    wheel: Vec<engine.ground.Probe>
+    skin: Vec<engine.ground.Probe>
+    ball: Vec<engine.trees.Near>
+    /// six points of the wheel that is being looked at, its middle and the way up its front
+    wp: [engine.vec.V3; 6]
+    wc: engine.vec.V3
+    wf: engine.vec.V3
+    across: bool
+}
+
+pub const PER_WHEEL: u64 = 6
+const HEAVY: f64 = 65.4
+/// How high a step a tyre can climb, and how slippery the side of a rail is.
+const CLIMB: f64 = 0.1
+const RAIL_MU: f64 = 0.08
+/// Rocket League's gravity for a car of this size.
+pub const LIGHT: f64 = 650.0 / 118.0 * 1.36
+
+@inline
+fn v3(x: f64, y: f64, z: f64) -> engine.vec.V3 { engine.vec.v3(x, y, z) }
+
+/// Which way the car's own directions point now.
+pub fn set_axes(mut c: engine.car.Car) {
+    c.qi = c.q.inv()
+    c.ax = v3(1.0, 0.0, 0.0).by(c.q)
+    c.ay = v3(0.0, 1.0, 0.0).by(c.q)
+    c.az = v3(0.0, 0.0, 1.0).by(c.q)
+}
+/// The table's top, or the floor round it and under it.
+@inline
+fn low_plane(s: engine.car.Set, x: f64, z: f64, y: f64) -> f64 { if x > s.tx0 && x < s.tx1 && z > s.tz0 && z < s.tz1 && y > -0.6 { 0.0 } else { s.flr } }
+
+// ---------- pushes ----------
+@inline
+fn inv_inertia(c: engine.car.Car, s: engine.car.Set, t: engine.vec.V3) -> engine.vec.V3 {
+    let a = t.by(c.qi)
+    v3(a.x / s.iner.x, a.y / s.iner.y, a.z / s.iner.z).by(c.q)
+}
+@inline
+fn vel(c: engine.car.Car, r: engine.vec.V3) -> engine.vec.V3 { c.w.cross(r).add(c.v) }
+@inline
+fn push(mut c: engine.car.Car, s: engine.car.Set, r: engine.vec.V3, n: engine.vec.V3, j: f64) {
+    c.v = c.v.madd(n, j / s.mass)
+    c.w = c.w.add(inv_inertia(c, s, r.cross(n).mul(j)))
+}
+@inline
+fn stiff(c: engine.car.Car, s: engine.car.Set, r: engine.vec.V3, n: engine.vec.V3) -> f64 { 1.0 / s.mass + inv_inertia(c, s, r.cross(n)).cross(r).dot(n) }
+
+/// One hard contact: `r` from the middle of the car, `n` away from the obstacle, `pen` how deep, `vo` how fast the obstacle moves there, `e` bounce, `mu` friction.
+fn contact(mut c: engine.car.Car, s: engine.car.Set, r: engine.vec.V3, n: engine.vec.V3, pen: f64, vo: Option<engine.vec.V3>, e: f64, mu: f64, h: f64) -> f64 {
+    let u = vel(c, r)
+    if vo is .Some(o) { u = u.sub(o) }
+    let vn = u.dot(n)
+    let bias = (2.5f64).min(0.12 * (0.0f64).max(pen - 0.004) / h)
+    if vn > bias { return 0.0 }
+    let k = stiff(c, s, r, n)
+    let jn = (-(1.0 + (if vn < -1.5 { e } else { 0.0 })) * vn + bias) / k
+    if jn <= 0.0 { return 0.0 }
+    push(mut c, s, r, n, jn)
+    // friction goes with how hard the two are really pressed together, not with the small push that undoes an overlap
+    let jf = (0.0f64).max(-vn) / k
+    u = vel(c, r)
+    if vo is .Some(o) { u = u.sub(o) }
+    let t = u.madd(n, -u.dot(n))
+    let vt = t.len()
+    if vt > 1.0e-4 && jf > 0.0 {
+        let d = t.mul(-1.0 / vt)
+        push(mut c, s, r, d, (mu * jf).min(vt / stiff(c, s, r, d)))
+    }
+    jn
+}
+
+// ---------- the wheels ----------
+/// Six points on wheel `i`: the two ends of its lowest line, and two each up its front and its back.
+fn wheel_points(mut w: World, i: u64) {
+    let c = w.c
+    let s = w.s
+    w.wc = w.shape.wheel[i].by(c.q)
+    let sl = -c.az.y
+    let len = (0.0f64).max(1.0 - sl * sl).sqrt()
+    let r = s.wr * engine.vec.smooth((len - 0.12) / 0.3)
+    let d = if len > 1.0e-3 { v3(-sl * c.az.x / len, (-1.0 - sl * c.az.y) / len, -sl * c.az.z / len) } else { engine.vec.ZERO }
+    w.wf = c.az.cross(d)
+    let f = w.wf
+    let m = w.wc
+    w.wp = [
+        m.madd(d, r).madd(c.az, s.wt), m.madd(d, r).madd(c.az, -s.wt)
+        m.madd(d, r * s.c35).madd(f, r * s.s35), m.madd(d, r * s.c35).madd(f, -r * s.s35)
+        m.madd(d, r * s.c65).madd(f, r * s.s65), m.madd(d, r * s.c65).madd(f, -r * s.s65)
+    ]
+}
+
+// ---------- the guard rails ----------
+/// Which list of rails belongs to the square (x, z) stands in: where it starts, and how many there are.
+fn cell(w: World, x: f64, z: f64) -> (u64, u64) {
+    // (a place that is no number at all, or out of this world, has no rails)
+    if !(x.abs() < 1.0e6 && z.abs() < 1.0e6) { return (0, 0) }
+    let i = x.floor().to_i64() - w.cell_i0
+    let j = z.floor().to_i64() - w.cell_j0
+    if i < 0 || j < 0 || i >= w.cell_ni || j >= w.cell_nj { return (0, 0) }
+    let a = (i * w.cell_nj + j).to_u64()
+    (w.cells[a].to_u64(), w.cells[a + 1].to_u64())
+}
+
+/// How high the rails lift a tyre (or a point) whose lowest place is (x, z): the full height on top, a rounded shoulder on either side. Nought when there is none.
+fn rail_lift(w: World, x: f64, y: f64, z: f64, wide: bool) -> f64 {
+    let c = w.c
+    let s = w.s
+    let fl = engine.math.hypot2(c.ax.x, c.ax.z)
+    if fl == 0.0 { fl = 1.0 }
+    let sx = c.az.x * s.wt
+    let sz = c.az.z * s.wt
+    let best: f64 = 0.0
+    let (from, to) = cell(w, x, z)
+    for m: u64 in from..to { best = lift_one(s, w.rails[w.lists[m].to_u64()], c.ax.x, c.ax.z, fl, sx, sz, x, y, z, wide, best) }
+    for m: u64 in 0..w.riding.len() { best = lift_one(s, w.riding[m], c.ax.x, c.ax.z, fl, sx, sz, x, y, z, wide, best) }
+    best
+}
+fn lift_one(s: engine.car.Set, g: Rail, fx: f64, fz: f64, fl: f64, sx: f64, sz: f64, x: f64, y: f64, z: f64, wide: bool, best0: f64) -> f64 {
+    let dx = g.u - g.x
+    let dz = g.w - g.z
+    let l2 = dx * dx + dz * dz
+    if l2 < 1.0e-9 || ((g.y + g.v) / 2.0 - y).abs() > 0.35 { return best0 }
+    let best = best0
+    let l = l2.sqrt()
+    let high = s.chp
+    let reach = (0.05 + 0.12 * (dx * fz - dz * fx).abs() / (l * fl)) * s.rsh
+    let r = (reach * reach + high * high) / (2.0 * high)
+    let from: i64 = if wide { -1 } else { 0 }
+    for k: i64 in from..1 - from {
+        let qx = x + sx * k.to_f64()
+        let qz = z + sz * k.to_f64()
+        let t = engine.vec.clamp(((qx - g.x) * dx + (qz - g.z) * dz) / l2, 0.0, 1.0)
+        let e = engine.math.hypot2(qx - g.x - dx * t, qz - g.z - dz * t) - s.cw / 2.0
+        if e >= reach { continue }
+        let lift = g.y + (g.v - g.y) * t + (if e <= 0.0 { high } else { high - (r - (r * r - e * e).sqrt()) })
+        if lift > best { best = lift }
+    }
+    best
+}
+
+/// The rail nearest to one point of a tyre.
+@derive(Copy)
+struct Beside { found: bool, g: Rail, e: f64, t: f64, ex: f64, ez: f64, d: f64, ry: f64 }
+
+fn beside(mut b: Beside, s: engine.car.Set, g: Rail, qx: f64, qz: f64, yb: f64) {
+    let dx = g.u - g.x
+    let dz = g.w - g.z
+    let l2 = dx * dx + dz * dz
+    if l2 < 1.0e-9 { return }
+    let l = l2.sqrt()
+    let tol = 0.02 / l
+    let t = ((qx - g.x) * dx + (qz - g.z) * dz) / l2
+    if (t < -tol && !g.first) || (t > 1.0 + tol && !g.last) { return }
+    t = engine.vec.clamp(t, 0.0, 1.0)
+    let ry = g.y + (g.v - g.y) * t
+    if yb > ry + s.chp - CLIMB || yb < ry - 0.3 { return }
+    let ex = qx - g.x - dx * t
+    let ez = qz - g.z - dz * t
+    let d = engine.math.hypot2(ex, ez)
+    let e = d - s.cw / 2.0
+    if e >= b.e { return }
+    b = Beside { found: true, g, e, t, ex, ez, d, ry }
+}
+
+const NO_RAIL: Rail = Rail { x: 0.0, y: 0.0, z: 0.0, u: 0.0, v: 0.0, w: 0.0, first: false, last: false, moves: false, known: false, a: engine.vec.ZERO, b: engine.vec.ZERO }
+
+/// A rail too tall for a tyre to climb stops it sideways, and the car slides along it. Six points of the tyre are asked: both faces, at the axle and at its two ends.
+fn rail_wall(mut w: World, h: f64) {
+    w.across = false
+    let s = w.s
+    let p = w.c.p
+    let yb = p.y + w.wp[0].y.min(w.wp[1].y)
+    let up = s.chp.min(s.wr)
+    let far = (0.0f64).max(s.wr * s.wr - (s.wr - up) * (s.wr - up)).sqrt()
+    for si: i64 in -1..2 {
+        for k: u64 in 0..2 {
+            let sf = si.to_f64()
+            let sd: f64 = if k == 0 { -1.0 } else { 1.0 }
+            let ox = w.wc.x + w.wf.x * sf * far + w.c.az.x * sd * s.wt
+            let oz = w.wc.z + w.wf.z * sf * far + w.c.az.z * sd * s.wt
+            let qx = p.x + ox
+            let qz = p.z + oz
+            let b = Beside { found: false, g: NO_RAIL, e: 0.2, t: 0.0, ex: 0.0, ez: 0.0, d: 0.0, ry: 0.0 }
+            let (from, to) = cell(w, qx, qz)
+            for m: u64 in from..to { beside(mut b, s, w.rails[w.lists[m].to_u64()], qx, qz, yb) }
+            for m: u64 in 0..w.riding.len() { beside(mut b, s, w.riding[m], qx, qz, yb) }
+            if !b.found { continue }
+            let g = b.g
+            let t = b.t
+            let dx = g.u - g.x
+            let dz = g.w - g.z
+            // a rail only ever pushes a tyre towards the side the car is on: one that has ended up across it is let back over the top
+            let l = engine.math.hypot2(dx, dz)
+            let ln = if l == 0.0 { 1.0 } else { l }
+            let cs = (p.x - g.x) * -dz + (p.z - g.z) * dx
+            let ps = (qx - g.x) * -dz + (qz - g.z) * dx
+            if cs.abs() / ln > 0.04 && cs * ps < 0.0 && t > 0.0 && t < 1.0 {
+                w.across = true
+                continue
+            }
+            let ex = b.ex
+            let ez = b.ez
+            let d = b.d
+            if d < 1.0e-5 {
+                let sg: f64 = if cs >= 0.0 { 1.0 } else { -1.0 }
+                ex = -dz / l * sg
+                ez = dx / l * sg
+                d = 1.0
+            }
+            let n = v3(ex / d, 0.0, ez / d)
+            let r = v3(ox, (yb.max(b.ry) + b.ry + s.chp) / 2.0 - p.y, oz)
+            let vo: Option<engine.vec.V3> = .None
+            if g.moves && g.known {
+                let m = v3((g.x + dx * t - g.a.x - (g.b.x - g.a.x) * t) / h, (b.ry - g.a.y - (g.b.y - g.a.y) * t) / h, (g.z + dz * t - g.a.z - (g.b.z - g.a.z) * t) / h)
+                if m.len2() < 64.0 { vo = .Some(m) }
+            }
+            let u = vel(w.c, r)
+            if vo is .Some(o) { u = u.sub(o) }
+            if b.e < (0.0f64).max(-u.dot(n) * h) {
+                if contact(mut w.c, s, r, n, (0.0f64).max(-b.e), vo, 0.0, RAIL_MU, h) > 0.0 { w.c.rail += 1.0 }
+            }
+        }
+    }
+}
+
+// ---------- once a tick ----------
+/// Looks up the ground under every wheel and every point of the shell, and where all that moves is now.
+pub fn look_round(mut w: World, dt: f64) needs { engine.host.Host } {
+    w.c.tick += 1.0
+    w.c.wall = 0.0
+    w.c.rail = 0.0
+    w.c.corner = 0.0
+    w.c.rail_top = 0.0
+    w.c.belly = 0.0
+    set_axes(mut w.c)
+    let s = w.s
+    let p = w.c.p
+    let all_ok = true
+    let lo: f64 = 1.0e9
+    let hi: f64 = -1.0e9
+    let clr: f64 = 9.0
+    for i: u64 in 0..4 {
+        wheel_points(mut w, i)
+        for k: u64 in 0..PER_WHEEL {
+            let o = w.wp[k]
+            let a = i * PER_WHEEL + k
+            let up = if k < 2 { 0.0 } else { s.wr * (if k < 4 { 1.0 - s.c35 } else { 1.0 - s.c65 }) }
+            engine.ground.probe(mut w.wheel[a], w.surf, w.order, p.x + o.x, p.y + o.y - up, p.z + o.z, dt)
+            // a road above the car's middle is a ceiling, never ground
+            if w.wheel[a].ok && w.wheel[a].y > p.y + 0.02 { w.wheel[a].ok = false }
+            let ok = w.wheel[a].ok
+            let y = w.wheel[a].y
+            if k == 0 { clr = clr.min(p.y + o.y - (if ok { y } else { -1.0e9 }).max(low_plane(s, p.x + o.x, p.z + o.z, 0.0))) }
+            if !ok || !w.wheel[a].fit { all_ok = false } else if k < 2 {
+                lo = lo.min(y)
+                hi = hi.max(y)
+            }
+        }
+        // is this wheel up against a step? (the ground a little way back towards the middle of the car is clearly lower)
+        let a = i * PER_WHEEL
+        let o = w.wp[0]
+        w.wheel[a].step = false
+        if w.wheel[a].ok && w.wheel[a].y > p.y + o.y + 0.1 {
+            let l = engine.math.hypot2(o.x, o.z)
+            if l == 0.0 { l = 1.0 }
+            let b = engine.ground.under(w.surf, w.order, p.x + o.x * (1.0 - 0.24 / l), p.z + o.z * (1.0 - 0.24 / l), p.y + o.y)
+            w.wheel[a].step = b.best.found && b.best.y < w.wheel[a].y - 0.1
+        }
+        w.wheel[a + 1].step = w.wheel[a].step
+    }
+    let top = engine.ground.under(w.surf, w.order, p.x, p.z, p.y + s.y1)
+    w.c.has_ceil = top.best.found && top.best.y > p.y + 0.02
+    w.c.ceil = if w.c.has_ceil { top.best.y - s.rt } else { 0.0 }
+    w.c.clr = clr
+    // the plane through the four places the wheels stand on is the slope the car stands on
+    let g0 = w.wheel[0]
+    let g1 = w.wheel[PER_WHEEL]
+    let g2 = w.wheel[2 * PER_WHEEL]
+    let g3 = w.wheel[3 * PER_WHEEL]
+    w.c.n_g = engine.vec.UP
+    w.c.gx = 0.0
+    w.c.gz = 0.0
+    if g0.ok && g1.ok && g2.ok && g3.ok && g0.fit && g1.fit && g2.fit && g3.fit {
+        let a = v3(g0.x + g1.x - g2.x - g3.x, g0.y + g1.y - g2.y - g3.y, g0.z + g1.z - g2.z - g3.z)
+        let b = v3(g1.x + g3.x - g0.x - g2.x, g1.y + g3.y - g0.y - g2.y, g1.z + g3.z - g0.z - g2.z)
+        let n = b.cross(a).unit()
+        if n.y < 0.0 { n = n.neg() }
+        if n.y > 0.6 {
+            w.c.n_g = n
+            w.c.gx = -n.x / n.y
+            w.c.gz = -n.z / n.y
+        }
+    }
+    // on four wheels on plain level ground, well away from any edge, the shell cannot touch anything below it
+    w.c.calm = all_ok && w.c.ng == 4.0 && w.c.ay.y > 0.97 && hi - lo < 0.05 && (g0.y + g3.y - g1.y - g2.y).abs() < 0.04
+    if !w.c.calm {
+        for j: u64 in 0..w.shape.shell.len() {
+            let r = w.shape.shell[j].by(w.c.q)
+            engine.ground.probe(mut w.skin[j], w.surf, w.order, p.x + r.x, p.y + r.y - 0.1, p.z + r.z, dt)
+            if w.skin[j].ok && w.skin[j].y > p.y + 0.02 { w.skin[j].ok = false }
+        }
+    }
+}
+
+/// Where the balls ask from, and how far they reach.
+pub fn ball_at(c: engine.car.Car, j: u64) -> engine.vec.V3 {
+    // three rows along the car, two across, two high
+    let x: [f64; 3] = [-0.46, 0.0, 0.46]
+    let z: [f64; 2] = [-0.28, 0.28]
+    let y: [f64; 2] = [-0.02, 0.4]
+    v3(x[j / 4], y[j % 2], z[j / 2 % 2]).by(c.q).add(c.p)
+}
+pub fn ball_reach(c: engine.car.Car) -> f64 { engine.trees.BALL + 0.25 + (0.4f64).min(c.v.len() * 0.02) }
+
+/// When every hierarchy has been asked: which way each ball would be pushed, and whether what it is near lies well below the road the car was last safely on.
+pub fn balls_ready(mut w: World) {
+    w.c.hits = 0.0
+    let c = w.c
+    for j: u64 in 0..w.ball.len() {
+        let b = w.ball[j]
+        if !b.on { continue }
+        let d = ball_at(c, j).sub(b.p)
+        let l = d.len()
+        let n = b.face
+        if l > 1.0e-5 {
+            n = d.mul(1.0 / l)
+            // behind a face it can see: it is inside the thing, and goes back out the way the wall faces
+            if n.dot(b.face) < -0.2 && l < engine.trees.BALL * 0.9 { n = b.face.neg() }
+        }
+        let ref = if c.has_touch { c.touch_y } else { c.p.y }
+        if c.on_track > 0.0 || c.time - c.ot_t < 0.6 { ref = ref.min(c.p.y - 0.3) }
+        w.ball[j].n = n
+        w.ball[j].low = b.p.y < ref - 0.45
+        w.c.hits += 1.0
+    }
+}
+
+// ---------- one small step ----------
+/// Lets `h` seconds pass (`tau` since the ground was looked up).
+pub fn step(mut w: World, boost: bool, pitch: f64, yaw: f64, roll: f64, h: f64, tau: f64) needs { engine.host.Host } {
+    let s = w.s
+    set_axes(mut w.c)
+    let p = w.c.p
+    let q = w.c.q
+    let qi = w.c.qi
+    let ax = w.c.ax
+    let ay = w.c.ay
+    let az = w.c.az
+    let gv = if w.c.gv == 0.0 { HEAVY } else { w.c.gv }
+    let up = engine.vec.UP
+    let ng: f64 = 0.0
+    let on_track: f64 = 0.0
+    // gravity and a little drag
+    let force = v3(0.0, -gv * s.mass, 0.0)
+    force = force.madd(w.c.v, -(0.004 * w.c.v.len() + 0.01))
+    let turn = engine.vec.ZERO
+    if w.c.fly_s { hover(mut w.c, s, h, mut force) }
+    if boost {
+        let fl = if w.c.ng != 0.0 { 0.0 } else { engine.vec.clamp((HEAVY - gv) / (HEAVY - LIGHT), 0.0, 1.0) }
+        let thrust = 52.0 + (2.14 * LIGHT - 52.0) * fl
+        let top = (10.5 + 2.0 * fl) * (if w.c.spd == 0.0 { 1.0 } else { w.c.spd })
+        force = force.madd(ax, s.mass * thrust * engine.vec.clamp((top - w.c.v.dot(ax) + (if w.c.ng != 0.0 { w.c.sv.dot(ax) } else { 0.0 })) / 3.0, 0.0, 1.0))
+    }
+    let slope = v3(w.c.gx, 0.0, w.c.gz)
+    for i: u64 in 0..4 {
+        wheel_points(mut w, i)
+        w.across = false
+        if s.rails_on && s.chp > CLIMB { rail_wall(mut w, h) }
+        let best: i64 = -1
+        let pen: f64 = 0.0
+        let n = up
+        let on_s = false
+        // the tyre touches wherever one of its six points is deepest in the ground
+        for k: u64 in 0..PER_WHEEL {
+            let a = i * PER_WHEEL + k
+            let g = w.wheel[a]
+            let o = w.wp[k]
+            let px = p.x + o.x
+            let py = p.y + o.y
+            let pz = p.z + o.z
+            let yg: f64 = -1.0e9
+            let on = false
+            let nk = up
+            if g.ok {
+                yg = g.y + (if g.fit { slope.x } else { g.gx }) * (px - g.x) + (if g.fit { slope.z } else { g.gz }) * (pz - g.z)
+                nk = if g.fit { w.c.n_g } else { g.n }
+                on = true
+            }
+            let yt = low_plane(s, px, pz, py)
+            if yt > yg {
+                yg = yt
+                nk = up
+                on = false
+            }
+            if on && k < 2 && s.rails_on {
+                let rl = rail_lift(w, px, yg, pz, true)
+                if rl > yg && (s.chp <= CLIMB || rl - py <= CLIMB || w.across) {
+                    yg = rl
+                    if s.chp > CLIMB && py - rl < 0.03 { w.c.rail_top = 1.0 }
+                }
+            }
+            let pk = (yg - py) * nk.y
+            if k < 2 && (g.wall || (on && g.step && pk > 0.1)) {
+                // a step too tall to climb stops the wheel like a wall
+                if k == 0 {
+                    w.c.wall += 1.0
+                    let m = v3(-o.x, 0.0, -o.z)
+                    if m.len2() > 1.0e-6 { contact(mut w.c, s, o, m.unit(), 0.01, .None, 0.0, 0.3, h) }
+                }
+                continue
+            }
+            if k >= 2 && pk > 0.12 { continue }
+            if pk > pen {
+                pen = pk
+                best = k.to_i64()
+                n = nk
+                on_s = on
+            }
+        }
+        if best < 0 {
+            w.c.gr[i] = false
+            continue
+        }
+        let b = best.to_u64()
+        let lw = w.wp[b]
+        let vs = if on_s { w.wheel[i * PER_WHEEL + b].vel } else { engine.vec.ZERO }
+        w.c.gr[i] = true
+        ng += 1.0
+        if on_s { on_track += 1.0 } else { w.c.low = true }
+        let vc = vel(w.c, lw)
+        vc = v3(vc.x - vs.x, vc.y - vs.y, vc.z - vs.z)
+        let vn = vc.dot(n)
+        let load = if pen > 0.05 && vn > 1.2 { 0.0 } else { engine.vec.clamp(s.spring * pen.min(0.2) - s.damper * (if vn > 0.0 { s.c_damp * 1.6 } else { s.c_damp }) * vn, 0.0, 900.0) }
+        let fv = n.mul(load)
+        if w.c.rl_on && az.dot(n).abs() < 0.6 && ay.dot(n) > 0.0 {
+            // the tyre only carries the car: how it grips is worked out once per tick. On a moving platform it also pulls the car along with the platform, no harder than its friction
+            if vs.x * vs.x + vs.y * vs.y + vs.z * vs.z > 4.0e-4 {
+                w.c.mov_hit = w.c.tick
+                if w.c.rl_vr_set && w.c.rl_vr_ok {
+                    let t = v3(w.c.v.x - vs.x - w.c.rl_vr.x, w.c.v.y - vs.y - w.c.rl_vr.y, w.c.v.z - vs.z - w.c.rl_vr.z)
+                    t = t.madd(n, -t.dot(n))
+                    let sl = t.len()
+                    if sl > 1.0e-4 { force = force.madd(t, -(s.mu * load).min(s.mass * 30.0 * sl) / sl) }
+                }
+            }
+        } else if az.dot(n).abs() < 0.6 && ay.dot(n) > 0.0 {
+            // a tyre on its tread grips against slipping, forwards and sideways, up to the friction limit
+            let t1 = ax.madd(n, -ax.dot(n)).unit()
+            let t2 = az.madd(n, -az.dot(n)).unit()
+            let sl = vc.dot(t1) - (if i & 1 == 1 { w.c.u_r } else { w.c.u_l })
+            let ss = vc.dot(t2)
+            let f = -s.mu * load / engine.math.hypot2(sl, ss).max(0.25)
+            let gd = if i < 2 { s.c_dgrip_f } else { s.c_dgrip_r }
+            let loose = if w.c.drift { gd } else if w.c.d_grip < 1.0 { 1.0 - (1.0 - gd) * (1.0 - w.c.d_grip) } else { 1.0 }
+            fv = fv.madd(t1, f * sl).madd(t2, f * ss * loose)
+        } else {
+            let t = vc.madd(n, -vn)
+            fv = fv.madd(t, -0.5 * load / t.len().max(0.25))
+        }
+        force = force.add(fv)
+        turn = turn.add(lw.cross(fv))
+    }
+    // in the air: the spin dies away while the car is being flown, and the driver's hands turn it
+    if ng == 0.0 && (boost || w.c.air_ctl) {
+        let a = w.c.w.by(qi)
+        turn = turn.madd(v3(a.x * s.iner.x, a.y * s.iner.y, a.z * s.iner.z).by(q), -1.6)
+    }
+    if ng == 0.0 && roll != 0.0 {
+        w.c.air_ctl = true
+        turn = turn.madd(ax, s.iner.x * (-roll * 26.0 - 3.6 * w.c.w.dot(ax)))
+    }
+    if ng == 0.0 && (pitch != 0.0 || yaw != 0.0) {
+        w.c.air_ctl = true
+        let wp = w.c.w.dot(az)
+        let wy = w.c.w.dot(ay)
+        if pitch != 0.0 { turn = turn.madd(az, s.iner.z * (-pitch * 24.0 - 3.6 * wp)) }
+        if yaw != 0.0 { turn = turn.madd(ay, s.iner.y * (yaw * 16.0 - 3.6 * wy)) }
+    }
+    w.c.ng = ng
+    w.c.on_track = on_track
+    w.c.v = w.c.v.madd(force, h / s.mass)
+    let spin = w.c.w.by(qi)
+    let gyro = spin.cross(v3(spin.x * s.iner.x, spin.y * s.iner.y, spin.z * s.iner.z))
+    let t4 = turn.by(qi).sub(gyro)
+    w.c.w = w.c.w.madd(v3(t4.x / s.iner.x, t4.y / s.iner.y, t4.z / s.iner.z).by(q), h)
+    if !w.c.calm { shell(mut w, h) }
+    posts(mut w, h)
+    if s.solid_on { balls(mut w, h) }
+    if (p.y - s.deck - 0.4).abs() < 2.2 { bars(mut w, h) }
+    axes(mut w, h, tau)
+    // move
+    let sp = w.c.v.len()
+    if sp > 70.0 { w.c.v = w.c.v.mul(70.0 / sp) }
+    let wl = w.c.w.len()
+    if wl > 45.0 { w.c.w = w.c.w.mul(45.0 / wl) }
+    w.c.p = w.c.p.madd(w.c.v, h)
+    if wl > 1.0e-6 {
+        let a = w.c.w.unit()
+        let half = wl.min(45.0) * h / 2.0
+        let sn = engine.host.Host.sin(half)
+        w.c.q = engine.vec.Quat { x: a.x * sn, y: a.y * sn, z: a.z * sn, w: engine.host.Host.cos(half) }.mul(w.c.q).unit()
+    }
+}
+
+/// Flying about with the developer's wings: no weight, and turned level onto its heading.
+fn hover(mut c: engine.car.Car, s: engine.car.Set, h: f64, mut force: engine.vec.V3) needs { engine.host.Host } {
+    force = c.flyv.sub(c.v).mul(s.mass * 7.0)
+    let a = engine.vec.Quat { x: 0.0, y: engine.host.Host.sin(c.fh / 2.0), z: 0.0, w: engine.host.Host.cos(c.fh / 2.0) }.mul(c.q.inv())
+    let sg: f64 = if a.w < 0.0 { -1.0 } else { 1.0 }
+    let sn = engine.math.hypot3(a.x, a.y, a.z)
+    let ang = 2.0 * engine.host.Host.atan2(sn, a.w * sg) * sg
+    if sn > 1.0e-6 {
+        let k = 1.0 - engine.host.Host.exp(-h * 14.0)
+        let t = v3(a.x / sn * ang * 7.0, a.y / sn * ang * 7.0, a.z / sn * ang * 7.0)
+        c.w = v3(c.w.x + (t.x - c.w.x) * k, c.w.y + (t.y - c.w.y) * k, c.w.z + (t.z - c.w.z) * k)
+    } else { c.w = c.w.mul(engine.host.Host.exp(-h * 14.0)) }
+}
+
+/// Every point of the shell against whatever is under it.
+fn shell(mut w: World, h: f64) {
+    let s = w.s
+    let p = w.c.p
+    for j: u64 in 0..w.shape.shell.len() {
+        let g = w.skin[j]
+        let r = w.shape.shell[j].by(w.c.q)
+        let cx = p.x + r.x
+        let cy = p.y + r.y
+        let cz = p.z + r.z
+        let yg: f64 = -1.0e9
+        let vo: Option<engine.vec.V3> = .None
+        let n = engine.vec.UP
+        let mu: f64 = 0.45
+        let on_rail = false
+        if g.ok {
+            yg = g.y + g.gx * (cx - g.x) + g.gz * (cz - g.z)
+            if !g.fit { n = g.n }
+            if j.to_f64() < s.n_belly && s.rails_on {
+                let rl = rail_lift(w, cx, yg, cz, false)
+                if rl > yg {
+                    yg = rl
+                    on_rail = s.chp > CLIMB
+                }
+            }
+        }
+        let yt = low_plane(s, cx, cz, cy)
+        if yt > yg {
+            yg = yt
+            n = engine.vec.UP
+        } else if g.ok {
+            vo = .Some(g.vel)
+            if w.surf[g.slot].slick { mu = 0.3 }
+            // well below the road's top but only just inside its edge: it is against the side of the deck, and is pushed out sideways
+            if g.is_road && yg - cy > 0.04 {
+                let ed = g.edge - ((cx - g.x) * g.ex + (cz - g.z) * g.ez)
+                if ed < yg - cy {
+                    if ed > 0.0 { contact(mut w.c, s, r, v3(g.ex, 0.0, g.ez), ed, .None, 0.2, if w.c.rl_on { 0.03 } else { 0.4 }, h) }
+                    continue
+                }
+            }
+        }
+        if yg > cy && on_rail {
+            // resting on a tall rail: its top is a slippery ridge that pushes the car off towards the side its middle is on
+            w.c.belly += 1.0
+            let hl = engine.math.hypot2(r.x, r.z)
+            if hl > 0.05 {
+                contact(mut w.c, s, r, v3(-r.x / hl * 0.62, 0.78, -r.z / hl * 0.62), (yg - cy) * 0.78, vo, 0.0, 0.0, h)
+                continue
+            }
+            contact(mut w.c, s, r, n, (yg - cy) * n.y, vo, 0.0, 0.0, h)
+            continue
+        }
+        if yg > cy {
+            w.c.corner += 1.0
+            let rides = false
+            if vo is .Some(o) {
+                w.skin[j].hit = w.c.tick
+                rides = o.len2() > 4.0e-4
+            } else { w.c.low = true }
+            contact(mut w.c, s, r, n, (yg - cy) * n.y, vo, 0.3, if w.c.rl_on && !rides { 0.03 } else { mu }, h)
+        }
+    }
+}
+
+const FOOT_X: [f64; 8] = [1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 0.0, 0.0]
+const FOOT_Z: [f64; 8] = [1.0, -1.0, 1.0, -1.0, 0.0, 0.0, 1.0, -1.0]
+
+/// Posts, piers and columns: a corner of one inside the car, or a corner of the car inside one.
+fn posts(mut w: World, h: f64) {
+    let s = w.s
+    let p = w.c.p
+    for m: u64 in 0..w.post.len() {
+        let o = w.post[m]
+        for k: u64 in 0..24 {
+            let fx = FOOT_X[k % 8]
+            let fz = FOOT_Z[k % 8]
+            let fr: f64 = if o.round && fx * fz != 0.0 { 0.7071 } else { 1.0 }
+            let up: f64 = if k < 8 { -0.15 } else if k < 16 { 0.15 } else { 0.45 }
+            let r = v3(o.x + (fx * fr * o.hx) * o.c + (fz * fr * o.hz) * o.s - p.x, engine.vec.clamp(p.y + up, o.y0, o.y1) - p.y, o.z - (fx * fr * o.hx) * o.s + (fz * fr * o.hz) * o.c - p.z)
+            let l = r.by(w.c.qi)
+            let dx = s.hx - l.x.abs()
+            let dz = s.hz + 0.08 - l.z.abs()
+            if dx < 0.0 || dz < 0.0 || l.y - s.y0 < 0.0 || s.y1 - l.y < 0.0 { continue }
+            let u = vel(w.c, r).neg().by(w.c.qi)
+            let bt: f64 = 1.0e9
+            let face: u64 = 0
+            let bp: f64 = 0.0
+            let ux = -u.x * engine.vec.side(l.x)
+            if ux > 1.0e-3 && dx / ux < bt {
+                bt = dx / ux
+                face = 1
+                bp = dx
+            }
+            let uz = -u.z * engine.vec.side(l.z)
+            if uz > 1.0e-3 && dz / uz < bt {
+                face = 3
+                bp = dz
+            }
+            if face == 0 {
+                if dz < dx {
+                    face = 3
+                    bp = dz
+                } else {
+                    face = 1
+                    bp = dx
+                }
+            }
+            let n = v3(if face == 1 { -engine.vec.side(l.x) } else { 0.0 }, 0.0, if face == 3 { -engine.vec.side(l.z) } else { 0.0 }).by(w.c.q)
+            contact(mut w.c, s, r, n, bp.min(0.2), .None, 0.3, 0.4, h)
+        }
+        for j: u64 in 0..w.shape.corner.len() {
+            let r = w.shape.corner[j].by(w.c.q)
+            let y = p.y + r.y
+            if y < o.y0 || y > o.y1 { continue }
+            let ex = p.x + r.x - o.x
+            let ez = p.z + r.z - o.z
+            let lx = ex * o.c - ez * o.s
+            let lz = ex * o.s + ez * o.c
+            let px = o.hx - lx.abs()
+            let pz = o.hz - lz.abs()
+            if px < 0.0 || pz < 0.0 { continue }
+            if o.round {
+                let qq = engine.math.hypot2(lx / o.hx, lz / o.hz)
+                if qq >= 1.0 { continue }
+                let ux = lx / (o.hx * o.hx)
+                let uz = lz / (o.hz * o.hz)
+                let ul = engine.math.hypot2(ux, uz)
+                if ul == 0.0 { ul = 1.0 }
+                ux /= ul
+                uz /= ul
+                contact(mut w.c, s, r, v3(ux * o.c + uz * o.s, 0.0, -ux * o.s + uz * o.c), ((1.0 - qq) * o.hx.min(o.hz)).min(0.2), .None, 0.3, 0.4, h)
+                continue
+            }
+            let n = if px < pz { v3(o.c * engine.vec.sign(lx), 0.0, -o.s * engine.vec.sign(lx)) } else { v3(o.s * engine.vec.sign(lz), 0.0, o.c * engine.vec.sign(lz)) }
+            contact(mut w.c, s, r, n, px.min(pz).min(0.2), .None, 0.3, 0.4, h)
+        }
+    }
+}
+
+/// The car's twelve balls against the still things of the town: each that is into a surface is pushed out of it.
+fn balls(mut w: World, h: f64) {
+    for j: u64 in 0..w.ball.len() {
+        let b = w.ball[j]
+        if !b.on { continue }
+        let at = ball_at(w.c, j)
+        let pen = engine.trees.BALL - at.sub(b.p).dot(b.n)
+        if pen <= 0.0 { continue }
+        let r = b.n.mul(-engine.trees.BALL).add(at).sub(w.c.p)
+        let j0 = contact(mut w.c, w.s, r, b.n, pen.min(0.25), .None, 0.25, 0.5, h)
+        if j0 > 0.0 {
+            w.c.s_hit = w.c.s_hit.max(j0)
+            if b.low {
+                w.c.s_low = true
+                w.c.s_low_y = b.p.y
+            }
+        }
+    }
+}
+
+/// The roundabout's island, a raised wall, a closed boom.
+fn bars(mut w: World, h: f64) needs { engine.host.Host } {
+    let p = w.c.p
+    for m: u64 in 0..w.bar.len() {
+        let id = m.to_f64()
+        for k: u64 in 0..w.shape.feel.len() {
+            let r = w.shape.feel[k].by(w.c.q)
+            let l = v3(p.x + r.x, 0.0, p.z + r.z).through(w.bar[m].inv, 0)
+            if engine.host.Host.blocks(id, l.x, l.z) == 0.0 { continue }
+            let (found, e0, e1, e2) = if w.bar[m].own_push {
+                let e2 = engine.host.Host.pushes(id, l.x, l.z, 2.0)
+                (e2 > -1.0e8, engine.host.Host.pushes(id, l.x, l.z, 0.0), engine.host.Host.pushes(id, l.x, l.z, 1.0), e2)
+            } else { way_out(id, l.x, l.z) }
+            if !found { continue }
+            let c = engine.host.Host.cos(w.bar[m].yaw)
+            let sn = engine.host.Host.sin(w.bar[m].yaw)
+            contact(mut w.c, w.s, r, v3(e0 * c + e1 * sn, 0.0, -e0 * sn + e1 * c), e2, .None, 0.2, 0.35, h)
+        }
+    }
+}
+/// The nearest place outside a barrier, looked for in rings round the point.
+fn way_out(id: f64, x: f64, z: f64) -> (bool, f64, f64, f64) needs { engine.host.Host } {
+    let r: f64 = 0.03
+    while r < 0.6 {
+        for k: u64 in 0..12 {
+            let a = k.to_f64() * 6.283185307179586 / 12.0
+            let cx = engine.host.Host.cos(a)
+            let cz = engine.host.Host.sin(a)
+            if engine.host.Host.blocks(id, x + cx * r, z + cz * r) == 0.0 { return (true, cx, cz, r) }
+        }
+        r += 0.03
+    }
+    (false, 0.0, 0.0, 0.0)
+}
+
+// ---------- the swinging axes ----------
+/// The car as the axes see it: three boxes (the chassis, what stands on it, the mast on its nose) and four wheels lying across it.
+const BOX_X: [f64; 3] = [0.0, -0.06, 0.5825]
+const BOX_HX: [f64; 3] = [0.684, 0.56, 0.0825]
+const BOX_HZ: [f64; 3] = [0.354, 0.28, 0.15]
+const BOX_LO: [f64; 3] = [-0.344, 0.086, 0.086]
+const BOX_HI: [f64; 3] = [0.086, 0.288, 0.635]
+const TYRE_X: [f64; 4] = [-0.43, -0.43, 0.43, 0.43]
+const TYRE_Z: [f64; 4] = [-0.485, 0.485, -0.485, 0.485]
+const TYRE_Y: f64 = -0.163
+const TYRE_R: f64 = 0.217
+const TYRE_H: f64 = 0.085
+
+fn axes(mut w: World, h: f64, tau: f64) {
+    for a: u64 in 0..w.axe.len() {
+        for g: u64 in 0..2 {
+            if !w.axe[a].near[g] { continue }
+            let from = if g == 0 { 0 } else { w.shape.axe_head }
+            let to = if g == 0 { w.shape.axe_head } else { w.shape.axe.len() }
+            for k: u64 in from..to {
+                let v = w.axe[a].v[k]
+                let r = w.axe[a].at[k].madd(v, tau).sub(w.c.p)
+                let l = r.by(w.c.qi)
+                let rk = w.shape.axe_r[k]
+                if l.x.abs() > 0.684 + rk || l.y < -0.38 - rk || l.y > 0.635 + rk || l.z.abs() > 0.57 + rk { continue }
+                for c: u64 in 0..7 {
+                    let (pen, n) = if c < 3 { axe_box(w.c, c, l, r, v, rk) } else { axe_tyre(c - 3, l, rk) }
+                    if pen < -1.0e8 { continue }
+                    if contact(mut w.c, w.s, r, n.by(w.c.q), pen.min(0.25), .Some(v), 0.35, 0.45, h) > 0.02 { w.c.axe_hit = w.c.tick }
+                }
+            }
+        }
+    }
+}
+const MISS: f64 = -1.0e9
+/// One ball of an axe against box `c` of the car: how deep, and which way the car goes.
+fn axe_box(car: engine.car.Car, c: u64, l: engine.vec.V3, r: engine.vec.V3, v: engine.vec.V3, rk: f64) -> (f64, engine.vec.V3) {
+    let lx = l.x - BOX_X[c]
+    let ex = lx.abs() - BOX_HX[c]
+    let ez = l.z.abs() - BOX_HZ[c]
+    let yl = BOX_LO[c]
+    let yh = BOX_HI[c]
+    let ey = (yl - l.y).max(l.y - yh)
+    if ex > rk || ey > rk || ez > rk { return (MISS, engine.vec.UP) }
+    let ox = if ex > 0.0 { ex } else { 0.0 }
+    let oy = if ey > 0.0 { ey } else { 0.0 }
+    let oz = if ez > 0.0 { ez } else { 0.0 }
+    let dd = ox * ox + oy * oy + oz * oz
+    if dd > 1.0e-12 {
+        if dd >= rk * rk { return (MISS, engine.vec.UP) }
+        let dl = dd.sqrt()
+        return (rk - dl, v3(-engine.vec.sign(lx) * ox / dl, (if l.y > yh { -oy } else { oy }) / dl, -engine.vec.sign(l.z) * oz / dl))
+    }
+    // the ball's middle is inside: back along its path as the car sees it, the first face it would leave by
+    let t = v.sub(vel(car, r)).by(car.qi)
+    let dx = rk - ex
+    let dz = rk - ez
+    let dy0 = l.y - yl + rk
+    let dy1 = yh + rk - l.y
+    let bt: f64 = 1.0e9
+    let face: i64 = 0
+    let pen: f64 = 0.0
+    let u = -t.x * engine.vec.side(lx)
+    if u > 1.0e-3 && dx / u < bt {
+        bt = dx / u
+        face = 1
+        pen = dx
+    }
+    u = -t.z * engine.vec.side(l.z)
+    if u > 1.0e-3 && dz / u < bt {
+        bt = dz / u
+        face = 3
+        pen = dz
+    }
+    if t.y.abs() > engine.math.hypot2(t.x, t.z) {
+        u = -t.y
+        if u > 1.0e-3 && dy1 / u < bt {
+            bt = dy1 / u
+            face = 2
+            pen = dy1
+        }
+        u = t.y
+        if u > 1.0e-3 && dy0 / u < bt {
+            face = -2
+            pen = dy0
+        }
+    }
+    if face == 0 {
+        if dz < dx {
+            face = 3
+            pen = dz
+        } else {
+            face = 1
+            pen = dx
+        }
+    }
+    (pen, v3(if face == 1 { -engine.vec.side(lx) } else { 0.0 }, if face == 2 { -1.0 } else if face == -2 { 1.0 } else { 0.0 }, if face == 3 { -engine.vec.side(l.z) } else { 0.0 }))
+}
+/// One ball of an axe against wheel `i`, a short drum lying across the car.
+fn axe_tyre(i: u64, l: engine.vec.V3, rk: f64) -> (f64, engine.vec.V3) {
+    let ax = l.x - TYRE_X[i]
+    let ay = l.y - TYRE_Y
+    let az = l.z - TYRE_Z[i]
+    let rl = engine.math.hypot2(ax, ay)
+    let er = rl - TYRE_R
+    let ez = az.abs() - TYRE_H
+    if er > rk || ez > rk { return (MISS, engine.vec.UP) }
+    let ro = if er > 0.0 { er } else { 0.0 }
+    let oz = if ez > 0.0 { ez } else { 0.0 }
+    let dd = ro * ro + oz * oz
+    let by = if rl == 0.0 { 1.0 } else { rl }
+    if dd > 1.0e-12 {
+        if dd >= rk * rk { return (MISS, engine.vec.UP) }
+        let dl = dd.sqrt()
+        let f = ro / dl / by
+        return (rk - dl, v3(-ax * f, -ay * f, -engine.vec.sign(az) * oz / dl))
+    }
+    if -er < -ez {
+        let f = 1.0 / by
+        return (rk - er, v3(-ax * f, -ay * f, 0.0))
+    }
+    (rk - ez, v3(0.0, 0.0, -engine.vec.side(az)))
+}

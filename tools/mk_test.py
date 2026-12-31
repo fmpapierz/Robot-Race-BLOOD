@@ -1,0 +1,10 @@
+import sys; sys.path.insert(0,'/home/claude/bgame/tools')
+import importlib, patch_world, os
+old=open('/tmp/gt/index.html',encoding='utf-8').read()
+w=open('/home/claude/w108/site/world.js',encoding='utf-8').read()
+assert old.count(w)==1, old.count(w)
+os.makedirs('/tmp/gb',exist_ok=True)
+nw=patch_world.patch(w,'/home/claude/bgame'); open('/home/claude/bgame/build/world.js','w').write(nw)
+open('/tmp/gb/index.html','w',encoding='utf-8').write(old.replace(w,nw))
+if not os.path.exists('/tmp/gb/vendor'): os.symlink('/home/claude/track-model/vendor','/tmp/gb/vendor')
+print(len(w),len(nw))

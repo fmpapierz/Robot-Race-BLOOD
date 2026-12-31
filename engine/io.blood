@@ -1,0 +1,16 @@
+/// Where each block of numbers stands in the list that the page and the engine share. Written by tools/io.py: do not change it here.
+namespace engine.io
+
+pub const ANS: u64 = 183
+pub const AX_INV: u64 = 199
+pub const AX_DIR: u64 = 215
+pub const POST: u64 = 218
+pub const FN: u64 = 1082
+pub const RAILS: u64 = 5946
+pub const BAR: u64 = 6458
+pub const BLADE: u64 = 7178
+pub const PROBE: u64 = 7450
+pub const SHELL: u64 = 7642
+pub const BALL: u64 = 8666
+pub const BUMP: u64 = 8774
+pub const ROOM: u64 = 8799

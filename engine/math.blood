@@ -1,0 +1,28 @@
+/// The few sums whose last digit depends on how they are done: done the way the browser does them.
+namespace engine.math
+
+/// The length of (x, y) with nothing lost to rounding: the browser's own recipe (the largest is divided out, and what each addition drops is carried on).
+pub fn hypot2(x: f64, y: f64) -> f64 { length(x, y, 0.0, 2) }
+/// The length of (x, y, z), the same way.
+pub fn hypot3(x: f64, y: f64, z: f64) -> f64 { length(x, y, z, 3) }
+/// (`count`: with two numbers the last carry is dropped, and must be: a third nought would add it back in)
+fn length(x: f64, y: f64, z: f64, count: u64) -> f64 {
+    let a = x.abs()
+    let b = y.abs()
+    let c = z.abs()
+    let m = if a > b { a } else { b }
+    if c > m { m = c }
+    if m == 0.0 { return 0.0 }
+    let sum: f64 = 0.0
+    let lost: f64 = 0.0
+    let n: [f64; 3] = [a / m, b / m, c / m]
+    for i: u64 in 0..count {
+        let part = n[i] * n[i] - lost
+        let next = sum + part
+        lost = (next - sum) - part
+        sum = next
+    }
+    sum.sqrt() * m
+}
+
+test "the length of a 3 by 4 by 12 box" { assert hypot3(3.0, 4.0, 12.0) == 13.0 && hypot2(-3.0, 4.0) == 5.0 && hypot2(0.0, 0.0) == 0.0 }
