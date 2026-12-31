@@ -33,9 +33,9 @@ def patch(w, root):
     w = cut(w, "  const C = SPH.map(() => ({ on: false", "  let A = null, B = null;", "")
     w = one(w, "const finish = (pos, k, list, ends) => {", "const finish = (pos, k, list, ends) => { const H = finish0(pos, k, list, ends); ENG.keep(H); return H; }, finish0 = (pos, k, list, ends) => {")
     w = one(w, "EX.length = 0; const M = build(all);", "EX.forEach(ENG.letGo); EX.length = 0; const M = build(all);")
-    w = cut(w, "  const hit = { point: new V3(), distance: 0, faceIndex: 0 }, best = {", "  S.dbg = () =>", "  const meshIdx = (H, f) => { f = Math.floor(H.geo.index.getX(f * 3) / 3); const e = H.ends; let lo = 0, hi = e.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (e[m] <= f) lo = m; else hi = m - 1; } return lo; };\n  S.ask = near => { near(A, null); for (const h of BS) near(h, h.box); for (const h of EX) near(h, null); };   /* (the search itself: engine/trees.blood) */\n")
-    w = one(w, "({ A, B, BS, EX, C, surfaceAt });", "({ A, B, BS, EX, surfaceAt });")
+    w = cut(w, "  const hit = { point: new V3(), distance: 0, faceIndex: 0 }, best = {", "  S.dbg = () =>", "  const meshIdx = (H, f) => { f = Math.floor(H.geo.index.getX(f * 3) / 3); const e = H.ends; let lo = 0, hi = e.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (e[m] <= f) lo = m; else hi = m - 1; } return lo; };\n  S.ask = near => { near(raceOnly() ? TR : A, null); for (const h of BS) near(h, h.box); for (const h of EX) near(h, null); };   /* (the search itself: engine/trees.blood) */\n")
+    w = one(w, "({ A, B, TR, BS, EX, C, surfaceAt });", "({ A, B, TR, BS, EX, surfaceAt });")
     w = cut(w, "  S.last = []; const rec = (H, f, pt) =>", "  /* (round 83) all of it let go again", "")
-    w = one(w, "for (const H of [A, ...BS, ...EX]) if (H && H.geo) H.geo.dispose();", "for (const H of [A, ...BS, ...EX]) if (H && H.geo) { H.geo.dispose(); ENG.letGo(H); }")
+    w = one(w, "for (const H of [A, ...BS, ...EX]) if (H && H.geo) H.geo.dispose();", "for (const H of [A, TR, ...BS, ...EX]) if (H && H.geo) { H.geo.dispose(); ENG.letGo(H); }")
     w = one(w, "window.__dbg = { RAILG,", "window.__dbg = { ENG, RAILG,")
     return w

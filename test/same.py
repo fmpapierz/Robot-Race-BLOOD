@@ -21,7 +21,7 @@ RUN="""([T,SEED,MODE])=>{const d=window.__dbg,drv=d.drv,out=[],V=d.THREE.Vector3
  const t0=window.__real();let tt=0;
  const eggs={bomb:()=>d.EGG.setHell(),planes:()=>d.EGG.setCrashed(),grid:()=>d.setGrid(6)};if(eggs[MODE.split('+')[1]]){eggs[MODE.split('+')[1]]();MODE='mix'}
  for(let n=0;n<T;n++){const dt=n%97===0?.05:n%13===0?.0123:1/60;window.__adv(dt*1000);
-   if(MODE==='mix'||MODE==='axes'){if(n%180===0){if(R()<.2||MODE==='axes')throwAxes();else throwCar();if(n%720===0){d.CFG.rl=Math.floor(R()*3);d.CFG.arcade=R()<.7;drv.auto=R()<.5;d.CFG.instant=R()<.5;drv.spd=R()<.3?1+R()*2:1;drv.unl=R()<.5;d.railH=R()<.3?.08:.16}}
+   if(MODE==='mix'||MODE==='axes'){if(n%180===0){if(R()<.2||MODE==='axes')throwAxes();else throwCar();if(n%720===0){d.CFG.rl=Math.floor(R()*3);d.CFG.arcade=R()<.7;drv.auto=R()<.5;drv.free=R()<.5;d.CFG.instant=R()<.5;drv.spd=R()<.3?1+R()*2:1;drv.unl=R()<.5;d.railH=R()<.3?.08:.16}}
      if(n%11===0){K.w=R()<.75;K.s=R()<.2;K.a=R()<.3;K.d=R()<.3;K.boost=R()<.35;K.jump=R()<.2;K.drift=R()<.1;K.gf=R()<.2?R()*2-1:0;K.gt=R()<.2?R()*2-1:0;K.gp=R()<.2?R()*2-1:0}
      if(n%720===500){drv.fly=true;drv.flyCol=true}if(n%720===640){drv.fly=false}}
    if(MODE==='cars'){if(n%40===0){const q=new V(R()*2.4-1.2,R()*.6-.3,R()*2.4-1.2);O.p.set(drv.p.x+q.x,drv.p.y-.38+q.y,drv.p.z+q.z);O.q.set(R()*.2,R()*2-1,R()*.2,R()*2-1).normalize();O.v.set(R()*8-4,0,R()*8-4);O.w.set(0,R()*4-2,0);O.ov=R()<.6?new V():null;O.stuck=R()<.2;if(R()<.2)O.ct=0}
