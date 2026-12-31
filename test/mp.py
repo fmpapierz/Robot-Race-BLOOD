@@ -24,9 +24,9 @@ async def main():
         print('B sees',await until(B,"!!document.querySelector('[data-j]')",40)); print('join',await B.evaluate(CL,'[data-j]')); await B.wait_for_timeout(3000); print('B',await B.evaluate(BT)); print('ready',await B.evaluate(CL,'#lR')); await until(A,"(()=>{const b=document.querySelector('#lS');return b&&!b.disabled})()",20); print('A',await A.evaluate(BT))
         print('start',await A.evaluate(CL,'#lS'))
         for i in range(60):
-            await A.wait_for_timeout(2000); s=[await g.evaluate("(()=>{const d=window.__dbg;return [d.drv.on,d.drv.hold,d.NIGHT.on,+d.simT.toFixed(1),d.drv.p.x.toFixed(2),d.drv.p.z.toFixed(2)]})()") for g in (A,B)]
+            await A.wait_for_timeout(2000); s=[await g.evaluate("(()=>{const d=window.__dbg;return [window.__net().phase,window.__net().isHost,d.drv.on,d.drv.hold,d.NIGHT.on,+d.simT.toFixed(1),d.drv.p.x.toFixed(2),d.drv.p.z.toFixed(2)]})()") for g in (A,B)]
             if i%4==0: print(s)
-            if all(x[0] and not x[1] for x in s): break
+            if all(x[2] and not x[3] for x in s): break
         print(s); await A.evaluate("()=>{document.querySelector('#gChatIn').value='hello from Anna';document.querySelector('#gChatSend').click()}"); await B.evaluate("()=>{document.querySelector('#gChatIn').value='hi Anna, Ben here';document.querySelector('#gChatSend').click()}")
         for g in (A,B): await g.evaluate("window.__dbg.keys.w=true")
         await A.wait_for_timeout(9000)
