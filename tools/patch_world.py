@@ -37,5 +37,6 @@ def patch(w, root):
     w = one(w, "({ A, B, TR, BS, EX, C, surfaceAt });", "({ A, B, TR, BS, EX, surfaceAt });")
     w = cut(w, "  S.last = []; const rec = (H, f, pt) =>", "  /* (round 83) all of it let go again", "")
     w = one(w, "for (const H of [A, ...BS, ...EX]) if (H && H.geo) H.geo.dispose();", "for (const H of [A, TR, ...BS, ...EX]) if (H && H.geo) { H.geo.dispose(); ENG.letGo(H); }")
+    w = one(w, "  /* (round 129) */ S.lighten = () => {", "  S.letGo = H => ENG.letGo(H);\n  /* (round 129) */ S.lighten = () => {")
     w = one(w, "window.__dbg = { RAILG,", "window.__dbg = { ENG, RAILG,")
     return w
