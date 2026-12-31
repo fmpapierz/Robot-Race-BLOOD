@@ -55,7 +55,8 @@ pub fn hold(mut w: engine.body.World, dt: f64) needs { engine.host.Host } {
     let clamp1 = 1.0
     let f = engine.vec.clamp(engine.vec.b2f(s.k_w) - engine.vec.b2f(s.k_s) + s.k_gf, -1.0, clamp1)
     let tr0 = engine.vec.clamp(engine.vec.b2f(s.k_a) - engine.vec.b2f(s.k_d) + s.k_gt + s.k_tt, -1.0, 1.0) * s.c_steer
-    let pit = engine.vec.clamp(engine.vec.b2f(s.k_w) - engine.vec.b2f(s.k_s) + s.k_gp, -1.0, 1.0)
+    // (the gas does not tip the nose down in the air, nor turn a second jump into a somersault: 31 Dec 2026)
+    let pit = engine.vec.clamp(s.k_gp - engine.vec.b2f(s.k_s), -1.0, 1.0)
     // the steering eases in and out: a key is not a jolt
     if s.c_arcade {
         let ease = (if tr0 * w.c.st < 0.0 || tr0 == 0.0 { 11.0 } else { 7.5 }) * dt
